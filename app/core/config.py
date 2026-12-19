@@ -10,6 +10,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    environment: str = "production"
     app_name: str = "AIO Chat Backend"
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"

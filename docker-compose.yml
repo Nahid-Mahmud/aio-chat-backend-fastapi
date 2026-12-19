@@ -24,10 +24,11 @@ services:
     ports:
       - "${API_PORT:-8000}:8000"
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
       APP_NAME: ${APP_NAME:-AIO Chat Backend}
       APP_VERSION: ${APP_VERSION:-0.1.0}
       API_V1_PREFIX: ${API_V1_PREFIX:-/api/v1}
-      DEBUG: ${DEBUG:-true}
+      DEBUG: ${DEBUG:-false}
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-aio_chat}
     volumes:
       - ./app:/app/app
@@ -35,7 +36,12 @@ services:
       db:
         condition: service_healthy
     tty: true
-    command: uv run --no-sync fastapi dev app/main.py --host 0.0.0.0 --port 8000 --reload-dir /app/app
+    command: >
+      sh -c 'if [ "${ENVIRONMENT:-production}" = "development" ]; then
+        exec uv run --no-sync fastapi dev app/main.py --host 0.0.0.0 --port 8000 --reload-dir /app/app;
+      else
+        exec uv run --no-sync fastapi run app/main.py --host 0.0.0.0 --port 8000;
+      fi'
 
 volumes:
   postgres_data:

@@ -17,4 +17,4 @@ app.include_router(api_router, prefix=settings.api_v1_prefix)
 
 @app.get("/", tags=["root"])
 def root() -> MessageResponse:
-    return MessageResponse(message="Welcome to AIO Chat Backend")
+    return MessageResponse(message="Welcome to AIO Chat Backend!")

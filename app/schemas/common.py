@@ -1,4 +1,5 @@
-from typing import Any, Optional
+from typing import Any
+
 from pydantic import BaseModel
 
 
@@ -14,4 +15,4 @@ class RootResponse(BaseModel):
     success: bool = True
     status_code: int = 200
     data: dict[str, Any] = {}
-    meta_data: Optional[dict[str, Any]] = None
+    meta_data: dict[str, Any] | None = None

@@ -5,3 +5,6 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi[standard]>=0.168.3",
 ]
+
+[tool.fastapi]
+entrypoint = "app.main:app"

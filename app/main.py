@@ -2,7 +2,7 @@ from fastapi import FastAPI
 
 from app.api.router import api_router
 from app.core.config import get_settings
-from app.schemas.common import MessageResponse
+from app.schemas.common import RootResponse
 
 settings = get_settings()
 
@@ -16,5 +16,5 @@ app.include_router(api_router, prefix=settings.api_v1_prefix)
 
 
 @app.get("/", tags=["root"])
-def root() -> MessageResponse:
-    return MessageResponse(message="Welcome to AIO Chat Backend!")
+def root() -> RootResponse:
+    return RootResponse(data={"message": "Welcome to AIO Chat Backend!"})

@@ -576,6 +576,7 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 #### `app/schemas/common.py`
 
 ```python
+from typing import Any, Optional
 from pydantic import BaseModel
 
 
@@ -585,6 +586,13 @@ class MessageResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: str
+
+
+class RootResponse(BaseModel):
+    success: bool = True
+    status_code: int = 200
+    data: dict[str, Any] = {}
+    meta_data: Optional[dict[str, Any]] = None
 ```
 
 - **What:** Shared **Pydantic schemas** defining exact JSON shapes for API responses.
@@ -594,6 +602,7 @@ class HealthResponse(BaseModel):
   - **Documentation:** Automatically generates exact example JSON and field types in `/docs` and `/openapi.json`.
 - **Where:** `app/schemas/common.py`.
   - `MessageResponse` is imported by `app/main.py`.
+  - `RootResponse` is imported by `app/main.py` (used by `root()`).
   - `HealthResponse` is imported by `app/api/routes/health.py`.
 - **When:** Class definitions load once at startup; instantiation (`HealthResponse(status="ok")`) and validation happen on every request.
 - **Who uses it:** FastAPI (validation, JSON serialization, OpenAPI generation) and your route functions.

@@ -1,10 +1,10 @@
 # Implementation Guide: FastAPI Auth (Email/Password + Google Login)
 
-This is a step-by-step guide to implement **Strategy 1 (first-party auth)** in this repo (`aio-chat-backend-fastapi`) on your own, tailored to the current FastAPI + SQLAlchemy 2.x + PostgreSQL + `uv` setup (and mapped to concepts you already know from Prisma + TypeScript).
+This is a step-by-step guide to implement **Strategy 1 (first-party auth)** in this repo (`personal-ai-backend`) on your own, tailored to the current FastAPI + SQLAlchemy 2.x + PostgreSQL + `uv` setup (and mapped to concepts you already know from Prisma + TypeScript).
 
-> **Repo note:** All links are relative to this repo, and every step below is checked against the code as of this revision.
+> **Repo note:** All links are relative to this repo (`personal-ai-backend`), and every step below is checked against the code as of this revision.
 >
-> **Housekeeping:** `concepts/` is currently listed in `.gitignore` (line 74). If you want this guide tracked, either remove that line or move the file to `docs/` before committing.
+> **Housekeeping:** This guide is tracked in `concepts/`; `.gitignore` no longer ignores that directory, so no move or ignore change is needed.
 
 ---
 
@@ -33,19 +33,19 @@ refresh/logout         → service rotates/revokes a hashed refresh token row
 
 ## Current status (verified against the code)
 
-| Step                     | Status      | Evidence / what is left                                                                                                                                                                                             |
-| :----------------------- | :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1. Packages              | ✅ Done     | All required packages are in `pyproject.toml` (`uv sync` to install)                                                                                                                                                |
-| 2. Settings + `.env`     | ✅ Done     | `jwt_secret_key`, `jwt_algorithm`, `access_token_expire_minutes`, `refresh_token_expire_days`, `google_client_id` already in `app/core/config.py`; keys present in `.env`, `.env.example`, and `docker-compose.yml` |
-| 3. ORM models            | ⚠️ Stub     | `app/models/auth.py` only contains an empty `User` class; `app/models/__init__.py` is empty                                                                                                                         |
-| 4. Alembic migrations    | ❌ Todo     | `alembic` is installed, but there is no `alembic/` directory or migration yet                                                                                                                                       |
-| 5. Security helpers      | ❌ Todo     | No `app/core/security.py`                                                                                                                                                                                           |
-| 6. Pydantic schemas      | ❌ Todo     | No `app/schemas/auth.py`                                                                                                                                                                                            |
-| 7. Auth service          | ❌ Todo     | `app/services/` only has an empty `__init__.py`                                                                                                                                                                     |
-| 8. `CurrentUserDep`      | ❌ Todo     | `app/api/dependencies.py` has only `SettingsDep` and `DbDep`                                                                                                                                                        |
-| 9. Auth routes           | ❌ Todo     | No `app/api/routes/auth.py`; `app/api/router.py` only includes `health`                                                                                                                                             |
-| 10. Google Cloud Console | ⚠️ External | Requires your own OAuth client ID (a placeholder value is already in `.env`)                                                                                                                                        |
-| 11. Verification tests   | ❌ Todo     | No auth tests yet; existing `tests/test_main.py::test_root` was stale but has been fixed (all 3 current tests pass)                                                                                                 |
+| Step                     | Status         | Evidence / what is left                                                                                                                                                                                             |
+| :----------------------- | :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Packages              | ✅ Done        | All required packages are in `pyproject.toml` (`uv sync` to install)                                                                                                                                                |
+| 2. Settings + `.env`     | ✅ Done        | `jwt_secret_key`, `jwt_algorithm`, `access_token_expire_minutes`, `refresh_token_expire_days`, `google_client_id` already in `app/core/config.py`; keys present in `.env`, `.env.example`, and `docker-compose.yml` |
+| 3. ORM models            | ⚠️ In progress | Committed `User` has only `id`; your working copy already has the 3.1 columns + 3.2 timestamps. No `AuthIdentity`/`RefreshToken` yet; `app/models/__init__.py` is empty.                                            |
+| 4. Alembic migrations    | ❌ Todo        | `alembic` is installed, but there is no `alembic/` directory or migration yet                                                                                                                                       |
+| 5. Security helpers      | ❌ Todo        | No `app/core/security.py`                                                                                                                                                                                           |
+| 6. Pydantic schemas      | ❌ Todo        | No `app/schemas/auth.py`                                                                                                                                                                                            |
+| 7. Auth service          | ❌ Todo        | `app/services/` only has an empty `__init__.py`                                                                                                                                                                     |
+| 8. `CurrentUserDep`      | ❌ Todo        | `app/api/dependencies.py` has only `SettingsDep` and `DbDep`                                                                                                                                                        |
+| 9. Auth routes           | ❌ Todo        | No `app/api/routes/auth.py`; `app/api/router.py` only includes `health`                                                                                                                                             |
+| 10. Google Cloud Console | ⚠️ External    | Requires your own OAuth client ID (a placeholder value is already in `.env`)                                                                                                                                        |
+| 11. Verification tests   | ❌ Todo        | No auth tests yet; existing `tests/test_main.py::test_root` was stale but has been fixed (all 3 current tests pass)                                                                                                 |
 
 ---
 
@@ -67,7 +67,7 @@ uv sync
 
 > **Note:** If you later switch from the Google **ID token** flow to the server-side **OAuth2 Authorization Code** redirect flow, add `authlib` (and `httpx`) with `uv add authlib httpx`.
 >
-> **Minor cleanup:** `pyproject.toml` still says `name = "personal-ai-backend"`; the folder and app are `aio-chat-backend-fastapi`. Harmless at runtime, but worth renaming for consistency.
+> **Name check:** `pyproject.toml` says `name = "personal-ai-backend"`, which matches the repo folder and [`README.md`](../README.md). Nothing to rename.
 
 ---
 
@@ -89,11 +89,11 @@ class Settings(BaseSettings):
 [`.env.example`](../.env.example) documents the matching variables, your local `.env` has real values, and [`docker-compose.yml`](../docker-compose.yml) passes them into the `api` container:
 
 ```env
-JWT_SECRET_KEY=replace-with-generated-secret
+JWT_SECRET_KEY=your-secret-key
 JWT_ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_DAYS=30
-GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_ID=your-google-client-id
 ```
 
 - `jwt_secret_key` and `google_client_id` have **no defaults**, so the app refuses to start if either is missing. Current `.env` has both set.
@@ -114,9 +114,11 @@ We build three tables like Prisma `User` + `Account` + `RefreshToken`:
 
 [`app/core/database.py`](../app/core/database.py) already defines `Base(DeclarativeBase)`, `engine`, and `SessionLocal` — import `Base` from there.
 
+**Ordering rule (important):** define a table before adding any relationship that points to it. `User.identities` and `User.refresh_tokens` are added in **3.5**, after the `auth_identities` and `refresh_tokens` classes exist. SQLAlchemy resolves the string class names when the mappers are first configured (e.g. on model instantiation), so declaring those relationships in 3.2 leaves the model broken until 3.5. The FK columns themselves live on the child tables in 3.3/3.4, not on `users`.
+
 ### 3.1 Imports + the `users` identity columns
 
-**Replace** the current stub in [`app/models/auth.py`](../app/models/auth.py) with this. All imports are included now because parts 3.2–3.4 will use them; adding them once avoids editing the top of the file four times.
+**Replace** the current stub in [`app/models/auth.py`](../app/models/auth.py) with this. All imports are included now because parts 3.2–3.5 will use them; adding them once avoids editing the top of the file repeatedly.
 
 ```python
 import uuid
@@ -126,6 +128,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Integer,
     String,
     UniqueConstraint,
     func,
@@ -153,11 +156,14 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False
     )
+    token_version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
 ```
 
-Why: `Mapped[type] = mapped_column(...)` is SQLAlchemy 2.x's typed column style. `unique=True` on `email` gives us the "one account per email" rule at the DB level.
+Why: `Mapped[type] = mapped_column(...)` is SQLAlchemy 2.x's typed column style. `unique=True` on `email` gives us the "one account per email" rule at the DB level. `token_version` lets us invalidate all existing access JWTs for a user at once (e.g. on "logout everywhere" or password reset) by incrementing it.
 
-### 3.2 Add timestamps and relationships to `User`
+### 3.2 Add timestamps to `User`
 
 **Append these lines inside `User`**, below `is_active`:
 
@@ -171,18 +177,13 @@ Why: `Mapped[type] = mapped_column(...)` is SQLAlchemy 2.x's typed column style.
         onupdate=func.now(),
         nullable=False,
     )
-
-    identities: Mapped[list["AuthIdentity"]] = relationship(
-        back_populates="user", cascade="all, delete-orphan"
-    )
-    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
-        back_populates="user", cascade="all, delete-orphan"
-    )
 ```
 
-Why: `server_default=func.now()` lets PostgreSQL fill timestamps; `onupdate` refreshes `updated_at` on changes. The relationship class names are strings because those classes are defined later in the same file.
+Why: `server_default=func.now()` lets PostgreSQL fill timestamps; `onupdate` refreshes `updated_at` on changes. No relationships go here yet — the tables they point to are not defined until 3.3/3.4 (see the ordering rule above).
 
-**▶ Checkpoint:** `uv run python -c "from app.models.auth import User; print(User.__tablename__, [c.name for c in User.__table__.columns])"`
+**▶ Checkpoint:** `uv run python -c "from app.models.auth import User; u = User(email='me@example.com'); print(User.__tablename__, u.email)"` → `users me@example.com`
+
+Instantiating `User` (not just importing it) makes SQLAlchemy configure the mappers, so this checkpoint would fail if a relationship to an undefined class were added here.
 
 ### 3.3 Append the `auth_identities` table
 
@@ -221,7 +222,7 @@ class AuthIdentity(Base):
     user: Mapped["User"] = relationship(back_populates="identities")
 ```
 
-Why: one `User` can have an email identity _and_ a Google identity. The unique constraint stops the same Google `sub` being linked twice.
+Why: one `User` can have an email identity _and_ a Google identity. The unique constraint stops the same Google `sub` being linked twice. The `user_id` FK column is created here, on `auth_identities` — not on `users`. `back_populates="identities"` names the `User.identities` attribute added in 3.5, once both sides exist.
 
 ### 3.4 Append the `refresh_tokens` table
 
@@ -256,11 +257,24 @@ class RefreshToken(Base):
     user: Mapped["User"] = relationship(back_populates="refresh_tokens")
 ```
 
-Why: we store only a SHA-256 hash of the opaque token. A database leak then cannot be replayed as a login. `revoked_at` is how logout and rotation invalidate old tokens.
+Why: we store only a SHA-256 hash of the opaque token. A database leak then cannot be replayed as a login. `revoked_at` is how logout and rotation invalidate old tokens. As in 3.3, the `user_id` FK lives on this table; the matching `User.refresh_tokens` attribute is added in 3.5.
 
-### 3.5 Export the models
+### 3.5 Wire up `User` relationships and export the models
 
-**Replace** the empty [`app/models/__init__.py`](../app/models/__init__.py) with:
+**Go back to `User`** in [`app/models/auth.py`](../app/models/auth.py) and append these lines inside the class, below `updated_at` (the two classes they reference now exist):
+
+```python
+    identities: Mapped[list["AuthIdentity"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+```
+
+Why: this is the first point where all three classes are defined, so both sides of `back_populates` resolve and the mappers can be configured safely.
+
+**Then replace** the empty [`app/models/__init__.py`](../app/models/__init__.py) with:
 
 ```python
 from app.models.auth import AuthIdentity, RefreshToken, User
@@ -270,7 +284,7 @@ __all__ = ["User", "AuthIdentity", "RefreshToken"]
 
 Why: Alembic imports `app.models`, and this makes all three classes register on `Base.metadata`.
 
-**▶ Checkpoint:** `uv run python -c "from app.core.database import Base; from app.models import User, AuthIdentity, RefreshToken; print(sorted(Base.metadata.tables))"` → `['auth_identities', 'refresh_tokens', 'users']`
+**▶ Checkpoint:** `uv run python -c "from sqlalchemy.orm import configure_mappers; from app.core.database import Base; from app.models import User, AuthIdentity, RefreshToken; configure_mappers(); print(sorted(Base.metadata.tables)); print(User.identities.property.mapper.class_.__name__, User.refresh_tokens.property.mapper.class_.__name__)"` → `['auth_identities', 'refresh_tokens', 'users']` then `AuthIdentity RefreshToken`
 
 ---
 
@@ -307,6 +321,8 @@ target_metadata = Base.metadata
 ```
 
 ### 4.4 Generate and apply the migration (one command at a time)
+
+Autogenerate and `upgrade` both need a running Postgres (`docker compose up -d db`).
 
 ```bash
 uv run alembic revision --autogenerate -m "add auth tables"
@@ -359,11 +375,14 @@ Why: `PasswordHash.recommended()` uses Argon2. Never store the raw password; `ve
 **Append:**
 
 ```python
-def create_access_token(user_id: uuid.UUID, settings: Settings) -> str:
+def create_access_token(
+    user_id: uuid.UUID, token_version: int, settings: Settings
+) -> str:
     now = datetime.now(timezone.utc)
     expire = now + timedelta(minutes=settings.access_token_expire_minutes)
     payload = {
         "sub": str(user_id),
+        "ver": token_version,
         "type": "access",
         "iat": now,
         "exp": expire,
@@ -373,7 +392,7 @@ def create_access_token(user_id: uuid.UUID, settings: Settings) -> str:
     )
 ```
 
-Why: the JWT carries the user ID (`sub`) and an expiry. It is signed with your secret, so clients cannot edit it without detection.
+Why: the JWT carries the user ID (`sub`), `token_version` (`ver`), and an expiry. It is signed with your secret, so clients cannot edit it without detection.
 
 ### 5.3 Decode and check an access token
 
@@ -480,7 +499,7 @@ class UserRead(BaseModel):
 
 ## Step 7: Build `app/services/auth_service.py` (business rules)
 
-Create the file in eight small pieces. Add each function below the previous one. The order matters: every function uses only helpers you have already written.
+Create the file in nine small pieces. Add each function below the previous one. The order matters: every function uses only helpers you have already written.
 
 ### 7.1 Imports + email normalization
 
@@ -490,7 +509,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -517,7 +536,7 @@ Why: one canonical email format everywhere means `Me@Example.com` and `me@exampl
 
 ```python
 def issue_tokens(db: Session, user: User, settings: Settings) -> TokenResponse:
-    access_token = create_access_token(user.id, settings)
+    access_token = create_access_token(user.id, user.token_version, settings)
     raw_refresh = generate_refresh_token()
     db.add(
         RefreshToken(
@@ -737,7 +756,27 @@ def revoke_refresh_token(db: Session, raw_token: str) -> None:
         db.commit()
 ```
 
-**▶ Checkpoint:** `uv run python -c "from app.services import auth_service as a; print(all(callable(getattr(a, n)) for n in ['issue_tokens', 'register_with_email', 'login_with_email', 'login_with_google', 'rotate_refresh_token', 'revoke_refresh_token']))"` → `True`.
+### 7.9 `revoke_all_user_tokens` (logout everywhere)
+
+**Append:**
+
+```python
+def revoke_all_user_tokens(db: Session, user: User) -> None:
+    user.token_version += 1
+    db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
+    db.commit()
+```
+
+Why: incrementing `user.token_version` immediately invalidates every active 15-minute access JWT, and revoking all `RefreshToken` rows prevents any device from refreshing.
+
+**▶ Checkpoint:** `uv run python -c "from app.services import auth_service as a; print(all(callable(getattr(a, n)) for n in ['issue_tokens', 'register_with_email', 'login_with_email', 'login_with_google', 'rotate_refresh_token', 'revoke_refresh_token', 'revoke_all_user_tokens']))"` → `True`.
 
 > **Security note on account linking:** auto-linking a Google login to an existing email/password account is dangerous if that account was never verified — an attacker could pre-register the victim's email. Part 7.5 refuses to link when `email_verified` is false; keep that rule unless you implement a deliberate verification flow.
 
@@ -793,7 +832,11 @@ def get_current_user(
         raise unauthorized
 
     user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    if (
+        user is None
+        or not user.is_active
+        or payload.get("ver") != user.token_version
+    ):
         raise unauthorized
     return user
 ```
@@ -888,6 +931,11 @@ def refresh(
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(payload: RefreshRequest, db: DbDep) -> None:
     auth_service.revoke_refresh_token(db, payload.refresh_token)
+
+
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all(current_user: CurrentUserDep, db: DbDep) -> None:
+    auth_service.revoke_all_user_tokens(db, current_user)
 ```
 
 ### 9.4 The `/me` endpoint
@@ -923,6 +971,7 @@ api_router.include_router(auth.router)
 - `POST /api/v1/auth/google`
 - `POST /api/v1/auth/refresh`
 - `POST /api/v1/auth/logout`
+- `POST /api/v1/auth/logout-all`
 - `GET /api/v1/auth/me`
 
 There is currently **no `CORSMiddleware`** in `app/main.py`. Only add it if a browser frontend on another origin calls the API, with explicit `allow_origins` (never `*` with credentials).
@@ -943,23 +992,24 @@ There is currently **no `CORSMiddleware`** in `app/main.py`. Only add it if a br
 
 ### 11.1 Checkpoints you already ran
 
-| After part | Quick check                                                             |
-| :--------- | :---------------------------------------------------------------------- |
-| 2          | Settings load (`jwt_algorithm`, expiry)                                 |
-| 3.5        | `Base.metadata.tables` has `users`, `auth_identities`, `refresh_tokens` |
-| 4.4        | `alembic current` shows a revision                                      |
-| 5.4        | `verify_password` returns `True` / `False` correctly                    |
-| 6.3        | `RegisterRequest` normalizes/validates an email                         |
-| 7.8        | All service functions import                                            |
-| 8.3        | `CurrentUserDep` imports                                                |
-| 9.5        | `/docs` lists all six auth routes                                       |
+| After part | Quick check                                                 |
+| :--------- | :---------------------------------------------------------- |
+| 2          | Settings load (`jwt_algorithm`, expiry)                     |
+| 3.2        | Instantiating `User` works (mappers configure)              |
+| 3.5        | Three tables registered + both `User` relationships resolve |
+| 4.4        | `alembic current` shows a revision                          |
+| 5.4        | `verify_password` returns `True` / `False` correctly        |
+| 6.3        | `RegisterRequest` normalizes/validates an email             |
+| 7.9        | All service functions import                                |
+| 8.3        | `CurrentUserDep` imports                                    |
+| 9.5        | `/docs` lists all seven auth routes                         |
 
 ### 11.2 Pre-flight
 
 - [ ] Run `uv sync`, then `uv run alembic upgrade head` against a running Postgres (`docker compose up -d db`).
 - [x] Fixed the stale [`tests/test_main.py`](../tests/test_main.py) `test_root` assertion to expect the current `RootResponse` body (all 3 existing tests pass).
 - [ ] Add `tests/test_auth.py` using `TestClient`, `app.dependency_overrides[get_db]`, and mocked `google_id_token.verify_oauth2_token` so tests need no real DB or Google calls.
-- [ ] If you keep this guide in Git, remove `concepts` from `.gitignore` or move it to `docs/`.
+- [x] This guide is already tracked in `concepts/` (`.gitignore` no longer ignores it).
 
 ### 11.3 Auth behavior checklist
 
@@ -969,6 +1019,7 @@ There is currently **no `CORSMiddleware`** in `app/main.py`. Only add it if a br
 - [ ] `GET /api/v1/auth/me` returns `401` without a token, `401` with a tampered/expired token, and `200` with a valid access token.
 - [ ] `POST /api/v1/auth/refresh` returns a new token pair and rejects reusing the old refresh token.
 - [ ] `POST /api/v1/auth/logout` revokes the refresh token so subsequent `/refresh` fails with `401`.
+- [ ] `POST /api/v1/auth/logout-all` increments `token_version` and revokes all refresh tokens so existing access JWTs and refresh tokens fail with `401`.
 - [ ] `POST /api/v1/auth/google` rejects an invalid token or wrong `aud` (mock `verify_oauth2_token` in unit tests).
 - [ ] If you connect a browser frontend from a different origin, add `CORSMiddleware` in `app/main.py` with explicit `allow_origins` (never `*` with credentials).
 - [ ] If you later move refresh tokens into `HttpOnly` cookies, set `httponly=True`, `secure=True` (in production), and `samesite="lax"`, and add CSRF protection on cookie-authenticated mutations.

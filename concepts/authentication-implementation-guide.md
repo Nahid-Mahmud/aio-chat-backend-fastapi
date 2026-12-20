@@ -1,0 +1,980 @@
+# Implementation Guide: FastAPI Auth (Email/Password + Google Login)
+
+This is a step-by-step guide to implement **Strategy 1 (first-party auth)** in this repo (`aio-chat-backend-fastapi`) on your own, tailored to the current FastAPI + SQLAlchemy 2.x + PostgreSQL + `uv` setup (and mapped to concepts you already know from Prisma + TypeScript).
+
+> **Repo note:** All links are relative to this repo, and every step below is checked against the code as of this revision.
+>
+> **Housekeeping:** `concepts/` is currently listed in `.gitignore` (line 74). If you want this guide tracked, either remove that line or move the file to `docs/` before committing.
+
+---
+
+## How to follow this guide (important)
+
+Earlier versions dumped a whole file in one code block. This version builds each file **piece by piece**:
+
+1. Do **one numbered part at a time** (e.g. `3.1`, then `3.2`). Each block is small enough to read in one sitting.
+2. Parts are **cumulative**. When a part says "append to the file", paste it below what you already wrote. When it says "add inside `ClassName`", insert those lines at the end of that class body.
+3. Stop at every **▶ Checkpoint** and run the command. It proves the current piece works before you add more.
+4. Only move to the next **Step** when its checkpoint passes. This way, if something breaks, you know exactly which small piece caused it.
+
+Mental model of the whole feature (read this once, then forget it until Step 11):
+
+```text
+Browser  →  route (HTTP)  →  service (rules)  →  models (DB tables)
+                ↑               ↓
+                └── CurrentUserDep reads the JWT in the Authorization header
+
+register/login/google → service writes users + auth_identities + refresh_tokens
+refresh/logout         → service rotates/revokes a hashed refresh token row
+/me                    → dependency decodes the JWT and loads the user from DB
+```
+
+---
+
+## Current status (verified against the code)
+
+| Step | Status | Evidence / what is left |
+| :--- | :----- | :---------------------- |
+| 1. Packages | ✅ Done | All required packages are in `pyproject.toml` (`uv sync` to install) |
+| 2. Settings + `.env` | ✅ Done | `jwt_secret_key`, `jwt_algorithm`, `access_token_expire_minutes`, `refresh_token_expire_days`, `google_client_id` already in `app/core/config.py`; keys present in `.env`, `.env.example`, and `docker-compose.yml` |
+| 3. ORM models | ⚠️ Stub | `app/models/auth.py` only contains an empty `User` class; `app/models/__init__.py` is empty |
+| 4. Alembic migrations | ❌ Todo | `alembic` is installed, but there is no `alembic/` directory or migration yet |
+| 5. Security helpers | ❌ Todo | No `app/core/security.py` |
+| 6. Pydantic schemas | ❌ Todo | No `app/schemas/auth.py` |
+| 7. Auth service | ❌ Todo | `app/services/` only has an empty `__init__.py` |
+| 8. `CurrentUserDep` | ❌ Todo | `app/api/dependencies.py` has only `SettingsDep` and `DbDep` |
+| 9. Auth routes | ❌ Todo | No `app/api/routes/auth.py`; `app/api/router.py` only includes `health` |
+| 10. Google Cloud Console | ⚠️ External | Requires your own OAuth client ID (a placeholder value is already in `.env`) |
+| 11. Verification tests | ❌ Todo | No auth tests yet; existing `tests/test_main.py::test_root` was stale but has been fixed (all 3 current tests pass) |
+
+---
+
+## Step 1: Install Packages ✅ Already done
+
+Dependencies are already declared in [`pyproject.toml`](../pyproject.toml), so just sync your environment:
+
+```bash
+uv sync
+```
+
+| Package                    | Purpose                                              | TS / Prisma Equivalent       |
+| :------------------------- | :--------------------------------------------------- | :--------------------------- |
+| `pwdlib[argon2]`           | Argon2 password hashing & verification               | `argon2`                     |
+| `PyJWT`                    | Create & verify JWT access tokens                    | `jose` / `jsonwebtoken`      |
+| `google-auth` + `requests` | Verify Google ID tokens against Google's public keys | `google-auth-library`        |
+| `alembic`                  | Database schema migrations                           | `prisma migrate`             |
+| `pydantic[email]`          | `EmailStr` validation in Pydantic schemas            | `zod`'s `z.string().email()` |
+
+> **Note:** If you later switch from the Google **ID token** flow to the server-side **OAuth2 Authorization Code** redirect flow, add `authlib` (and `httpx`) with `uv add authlib httpx`.
+>
+> **Minor cleanup:** `pyproject.toml` still says `name = "personal-ai-backend"`; the folder and app are `aio-chat-backend-fastapi`. Harmless at runtime, but worth renaming for consistency.
+
+---
+
+## Step 2: Read the Auth Settings ✅ Already done
+
+No code to write — just know what exists. [`app/core/config.py`](../app/core/config.py) already has:
+
+```python
+class Settings(BaseSettings):
+    # ... existing fields (environment, app_name, ..., database_url) ...
+
+    jwt_secret_key: str
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 30
+    google_client_id: str
+```
+
+[`.env.example`](../.env.example) documents the matching variables, your local `.env` has real values, and [`docker-compose.yml`](../docker-compose.yml) passes them into the `api` container:
+
+```env
+JWT_SECRET_KEY=replace-with-generated-secret
+JWT_ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=15
+REFRESH_TOKEN_EXPIRE_DAYS=30
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+```
+
+- `jwt_secret_key` and `google_client_id` have **no defaults**, so the app refuses to start if either is missing. Current `.env` has both set.
+- Generate a fresh secret with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` and keep `.env` out of Git (`.gitignore` already covers it).
+- Small template inconsistency: `.env.example` sets `POSTGRES_PORT=5433` but `DATABASE_URL=...@localhost:5432/...`. Your local `.env` uses `5432` for both; make the example match.
+
+**▶ Checkpoint:** `uv run python -c "from app.core.config import get_settings; s = get_settings(); print(s.jwt_algorithm, s.access_token_expire_minutes)"`
+
+---
+
+## Step 3: Build the SQLAlchemy Models (`app/models/auth.py`)
+
+We build three tables like Prisma `User` + `Account` + `RefreshToken`:
+
+1. **`users`** — internal identity (one row per person).
+2. **`auth_identities`** — login methods (`"email"` or `"google"`), unique per `(provider, provider_user_id)`.
+3. **`refresh_tokens`** — hashed opaque refresh tokens so logout and revocation work.
+
+[`app/core/database.py`](../app/core/database.py) already defines `Base(DeclarativeBase)`, `engine`, and `SessionLocal` — import `Base` from there.
+
+### 3.1 Imports + the `users` identity columns
+
+**Replace** the current stub in [`app/models/auth.py`](../app/models/auth.py) with this. All imports are included now because parts 3.2–3.4 will use them; adding them once avoids editing the top of the file four times.
+
+```python
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    email: Mapped[str] = mapped_column(
+        String(320), unique=True, index=True, nullable=False
+    )
+    full_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    email_verified: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+```
+
+Why: `Mapped[type] = mapped_column(...)` is SQLAlchemy 2.x's typed column style. `unique=True` on `email` gives us the "one account per email" rule at the DB level.
+
+### 3.2 Add timestamps and relationships to `User`
+
+**Append these lines inside `User`**, below `is_active`:
+
+```python
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    identities: Mapped[list["AuthIdentity"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+```
+
+Why: `server_default=func.now()` lets PostgreSQL fill timestamps; `onupdate` refreshes `updated_at` on changes. The relationship class names are strings because those classes are defined later in the same file.
+
+**▶ Checkpoint:** `uv run python -c "from app.models.auth import User; print(User.__tablename__, [c.name for c in User.__table__.columns])"`
+
+### 3.3 Append the `auth_identities` table
+
+**Append to the file** (outside `User`, at column 0):
+
+```python
+class AuthIdentity(Base):
+    __tablename__ = "auth_identities"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider", "provider_user_id", name="uq_auth_provider_user"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    # "email" or "google"
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    # For "email": normalized lowercase email. For "google": Google's `sub`.
+    provider_user_id: Mapped[str] = mapped_column(String(320), nullable=False)
+    # Only populated when provider == "email"
+    password_hash: Mapped[str | None] = mapped_column(
+        String(512), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="identities")
+```
+
+Why: one `User` can have an email identity *and* a Google identity. The unique constraint stops the same Google `sub` being linked twice.
+
+### 3.4 Append the `refresh_tokens` table
+
+**Append to the file:**
+
+```python
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped["User"] = relationship(back_populates="refresh_tokens")
+```
+
+Why: we store only a SHA-256 hash of the opaque token. A database leak then cannot be replayed as a login. `revoked_at` is how logout and rotation invalidate old tokens.
+
+### 3.5 Export the models
+
+**Replace** the empty [`app/models/__init__.py`](../app/models/__init__.py) with:
+
+```python
+from app.models.auth import AuthIdentity, RefreshToken, User
+
+__all__ = ["User", "AuthIdentity", "RefreshToken"]
+```
+
+Why: Alembic imports `app.models`, and this makes all three classes register on `Base.metadata`.
+
+**▶ Checkpoint:** `uv run python -c "from app.core.database import Base; from app.models import User, AuthIdentity, RefreshToken; print(sorted(Base.metadata.tables))"` → `['auth_identities', 'refresh_tokens', 'users']`
+
+---
+
+## Step 4: Create the Alembic Migration
+
+`alembic` is installed, but there is no `alembic/` directory yet. Do these four sub-steps in order.
+
+### 4.1 Initialize Alembic
+
+```bash
+uv run alembic init alembic
+```
+
+This creates `alembic.ini`, `alembic/env.py`, and a `versions/` folder. Look at `alembic/env.py` before editing — it already has an import section and a `target_metadata` line.
+
+### 4.2 Add imports near the top of `alembic/env.py`
+
+**Add** below the existing imports:
+
+```python
+from app.core.config import get_settings
+from app.core.database import Base
+import app.models  # noqa: F401 — registers tables on Base.metadata
+```
+
+### 4.3 Point Alembic at our metadata and DB URL
+
+**Replace** the generated `target_metadata = None` line with:
+
+```python
+settings = get_settings()
+config.set_main_option("sqlalchemy.url", settings.database_url)
+target_metadata = Base.metadata
+```
+
+### 4.4 Generate and apply the migration (one command at a time)
+
+```bash
+uv run alembic revision --autogenerate -m "add auth tables"
+```
+
+Open the new file in `alembic/versions/` and confirm it creates all three tables. Then:
+
+```bash
+uv run alembic upgrade head
+```
+
+**▶ Checkpoint:** `uv run alembic current` → shows the new revision ID.
+
+> **Important for Docker:** [`docker-compose.yml`](../docker-compose.yml) currently starts the API with `fastapi dev/run` only. Nothing creates the tables, so auth routes will fail with "relation does not exist" in containers until migrations run. Prepend the migration step to the `api` command, e.g. `uv run --no-sync alembic upgrade head && exec uv run --no-sync fastapi run ...` (the `.venv` is already baked into the image by the [`Dockerfile`](../Dockerfile)).
+
+---
+
+## Step 5: Build `app/core/security.py` (pure helpers, no DB)
+
+Create the file in four small pieces. These functions know nothing about users or sessions — they only hash and encode/decode.
+
+### 5.1 Imports + password hashing
+
+```python
+import hashlib
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import jwt
+from pwdlib import PasswordHash
+
+from app.core.config import Settings
+
+password_hash = PasswordHash.recommended()
+
+
+def hash_password(password: str) -> str:
+    return password_hash.hash(password)
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return password_hash.verify(plain_password, hashed_password)
+```
+
+Why: `PasswordHash.recommended()` uses Argon2. Never store the raw password; `verify_password` compares a login attempt against the stored hash.
+
+### 5.2 Create an access token
+
+**Append:**
+
+```python
+def create_access_token(user_id: uuid.UUID, settings: Settings) -> str:
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=settings.access_token_expire_minutes)
+    payload = {
+        "sub": str(user_id),
+        "type": "access",
+        "iat": now,
+        "exp": expire,
+    }
+    return jwt.encode(
+        payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm
+    )
+```
+
+Why: the JWT carries the user ID (`sub`) and an expiry. It is signed with your secret, so clients cannot edit it without detection.
+
+### 5.3 Decode and check an access token
+
+**Append:**
+
+```python
+def decode_access_token(token: str, settings: Settings) -> dict:
+    payload = jwt.decode(
+        token,
+        settings.jwt_secret_key,
+        algorithms=[settings.jwt_algorithm],
+    )
+    if payload.get("type") != "access":
+        raise jwt.InvalidTokenError("Invalid token type")
+    return payload
+```
+
+`PyJWT` validates `exp` automatically on decode; the explicit `type` check prevents a future refresh token from being used as a bearer token.
+
+### 5.4 Refresh-token helpers
+
+**Append:**
+
+```python
+def generate_refresh_token() -> str:
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+```
+
+Why: the raw token goes to the client; only its hash goes into Postgres (Step 3.4).
+
+**▶ Checkpoint:** `uv run python -c "from app.core.config import get_settings; from app.core.security import hash_password, verify_password; h = hash_password('secret123'); print(verify_password('secret123', h), verify_password('wrong', h))"` → `True False`
+
+---
+
+## Step 6: Build `app/schemas/auth.py` (request/response shapes)
+
+Create the file in three pieces. Pydantic validates incoming JSON before it reaches your service, and strips extra fields from responses.
+
+### 6.1 Email/password request schemas
+
+```python
+import uuid
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str | None = Field(default=None, max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+```
+
+### 6.2 Google and refresh request schemas
+
+**Append:**
+
+```python
+class GoogleLoginRequest(BaseModel):
+    id_token: str = Field(min_length=1)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1)
+```
+
+### 6.3 Response schemas
+
+**Append:**
+
+```python
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+
+
+class UserRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    email: EmailStr
+    full_name: str | None
+    avatar_url: str | None
+    email_verified: bool
+    is_active: bool
+```
+
+`from_attributes=True` lets FastAPI build `UserRead` directly from the SQLAlchemy `User` object in `/me`.
+
+**Response-shape decision:** this repo currently mixes two conventions — [`app/main.py`](../app/main.py) wraps `/` in `RootResponse` (`success`/`status_code`/`data`), while [`app/api/routes/health.py`](../app/api/routes/health.py) returns plain `HealthResponse`. Auth routes in Step 9 follow the **plain** convention (like `health`), so clients read `access_token` directly from the body. If you want a global envelope later, make `RootResponse` generic and wrap `TokenResponse`/`UserRead` inside `data`.
+
+**▶ Checkpoint:** `uv run python -c "from app.schemas.auth import RegisterRequest; print(RegisterRequest(email='Me@Example.com', password='secret123').email)"` → `Me@example.com` (Pydantic validates the address).
+
+---
+
+## Step 7: Build `app/services/auth_service.py` (business rules)
+
+Create the file in eight small pieces. Add each function below the previous one. The order matters: every function uses only helpers you have already written.
+
+### 7.1 Imports + email normalization
+
+```python
+from datetime import datetime, timedelta, timezone
+
+from fastapi import HTTPException, status
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.security import (
+    create_access_token,
+    generate_refresh_token,
+    hash_password,
+    hash_refresh_token,
+    verify_password,
+)
+from app.models.auth import AuthIdentity, RefreshToken, User
+from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
+```
+
+Why: one canonical email format everywhere means `Me@Example.com` and `me@example.com` cannot register twice.
+
+### 7.2 `issue_tokens` — the shared token-pair factory
+
+**Append:**
+
+```python
+def issue_tokens(db: Session, user: User, settings: Settings) -> TokenResponse:
+    access_token = create_access_token(user.id, settings)
+    raw_refresh = generate_refresh_token()
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=hash_refresh_token(raw_refresh),
+            expires_at=datetime.now(timezone.utc)
+            + timedelta(days=settings.refresh_token_expire_days),
+        )
+    )
+    db.commit()
+    return TokenResponse(access_token=access_token, refresh_token=raw_refresh)
+```
+
+This is used by every login path. The commit persists both the user (if new) and the refresh-token row.
+
+### 7.3 `register_with_email`
+
+**Append:**
+
+```python
+def register_with_email(
+    db: Session, payload: RegisterRequest, settings: Settings
+) -> TokenResponse:
+    email = normalize_email(payload.email)
+    existing = db.scalar(select(User).where(User.email == email))
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered",
+        )
+
+    user = User(email=email, full_name=payload.full_name)
+    db.add(user)
+    db.flush()  # assigns user.id before we create the identity
+    db.add(
+        AuthIdentity(
+            user_id=user.id,
+            provider="email",
+            provider_user_id=email,
+            password_hash=hash_password(payload.password),
+        )
+    )
+    return issue_tokens(db, user, settings)
+```
+
+Note: `db.flush()` sends the INSERT to get the generated UUID but does not commit — `issue_tokens` commits everything together.
+
+### 7.4 `login_with_email`
+
+**Append:**
+
+```python
+def login_with_email(
+    db: Session, payload: LoginRequest, settings: Settings
+) -> TokenResponse:
+    email = normalize_email(payload.email)
+    identity = db.scalar(
+        select(AuthIdentity).where(
+            AuthIdentity.provider == "email",
+            AuthIdentity.provider_user_id == email,
+        )
+    )
+    invalid = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid email or password",
+    )
+    if identity is None or identity.password_hash is None:
+        raise invalid
+    if not verify_password(payload.password, identity.password_hash):
+        raise invalid
+
+    user = db.get(User, identity.user_id)
+    if user is None or not user.is_active:
+        raise invalid
+    return issue_tokens(db, user, settings)
+```
+
+Why: unknown email and wrong password both return the *same* 401 message, so an attacker cannot enumerate registered emails.
+
+### 7.5 `_resolve_google_user` — find or create the user
+
+**Append:**
+
+```python
+def _resolve_google_user(db: Session, claims: dict) -> User:
+    email = normalize_email(claims["email"])
+    google_sub = claims["sub"]
+    identity = db.scalar(
+        select(AuthIdentity).where(
+            AuthIdentity.provider == "google",
+            AuthIdentity.provider_user_id == google_sub,
+        )
+    )
+    if identity is not None:
+        user = db.get(User, identity.user_id)
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Google account",
+            )
+        return user
+
+    # First Google login: link to an existing email account or create one.
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None:
+        user = User(
+            email=email,
+            full_name=claims.get("name"),
+            avatar_url=claims.get("picture"),
+            email_verified=True,
+        )
+        db.add(user)
+        db.flush()
+    elif not user.email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Verify your email before linking a Google account",
+        )
+
+    db.add(
+        AuthIdentity(
+            user_id=user.id,
+            provider="google",
+            provider_user_id=google_sub,
+        )
+    )
+    return user
+```
+
+Why: Google's `sub` is the stable ID — never link on email alone without checking verification.
+
+### 7.6 `login_with_google` — verify the ID token, then issue tokens
+
+**Append:**
+
+```python
+def login_with_google(
+    db: Session, id_token: str, settings: Settings
+) -> TokenResponse:
+    try:
+        claims = google_id_token.verify_oauth2_token(
+            id_token,
+            google_requests.Request(),
+            settings.google_client_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google token",
+        ) from exc
+
+    if claims.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google email is not verified",
+        )
+
+    user = _resolve_google_user(db, claims)
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is inactive",
+        )
+    return issue_tokens(db, user, settings)
+```
+
+The `audience` argument is `settings.google_client_id`, so a token issued to a different app is rejected.
+
+### 7.7 `rotate_refresh_token`
+
+**Append:**
+
+```python
+def rotate_refresh_token(
+    db: Session, raw_token: str, settings: Settings
+) -> TokenResponse:
+    invalid = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid refresh token",
+    )
+    token_row = db.scalar(
+        select(RefreshToken).where(
+            RefreshToken.token_hash == hash_refresh_token(raw_token)
+        )
+    )
+    now = datetime.now(timezone.utc)
+    if (
+        token_row is None
+        or token_row.revoked_at is not None
+        or token_row.expires_at < now
+    ):
+        raise invalid
+
+    user = db.get(User, token_row.user_id)
+    if user is None or not user.is_active:
+        raise invalid
+
+    token_row.revoked_at = now
+    return issue_tokens(db, user, settings)
+```
+
+Why: rotation revokes the old row and issues a new pair, so a stolen refresh token is single-use.
+
+### 7.8 `revoke_refresh_token` (logout)
+
+**Append:**
+
+```python
+def revoke_refresh_token(db: Session, raw_token: str) -> None:
+    token_row = db.scalar(
+        select(RefreshToken).where(
+            RefreshToken.token_hash == hash_refresh_token(raw_token)
+        )
+    )
+    if token_row is not None and token_row.revoked_at is None:
+        token_row.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+```
+
+**▶ Checkpoint:** `uv run python -c "from app.services import auth_service as a; print(all(callable(getattr(a, n)) for n in ['issue_tokens', 'register_with_email', 'login_with_email', 'login_with_google', 'rotate_refresh_token', 'revoke_refresh_token']))"` → `True`.
+
+> **Security note on account linking:** auto-linking a Google login to an existing email/password account is dangerous if that account was never verified — an attacker could pre-register the victim's email. Part 7.5 refuses to link when `email_verified` is false; keep that rule unless you implement a deliberate verification flow.
+
+---
+
+## Step 8: Add `CurrentUserDep` to `app/api/dependencies.py`
+
+This dependency turns `Authorization: Bearer <jwt>` into a `User` object. Extend the existing file in three pieces.
+
+### 8.1 New imports + bearer scheme
+
+**Add** these imports at the top of [`app/api/dependencies.py`](../app/api/dependencies.py) (the `SettingsDep`/`DbDep` aliases and `Settings`, `get_settings`, `SessionLocal`, `Session`, `Generator`, `Depends`, `Annotated` are already there):
+
+```python
+import uuid
+
+import jwt
+from fastapi import HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from app.core.security import decode_access_token
+from app.models.auth import User
+
+bearer_scheme = HTTPBearer(auto_error=False)
+```
+
+`auto_error=False` is deliberate: it lets our own function return a consistent `401` instead of FastAPI's default `403` when the header is missing.
+
+### 8.2 `get_current_user`
+
+**Append:**
+
+```python
+def get_current_user(
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(bearer_scheme)
+    ],
+    db: DbDep,
+    settings: SettingsDep,
+) -> User:
+    unauthorized = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if credentials is None:
+        raise unauthorized
+
+    try:
+        payload = decode_access_token(credentials.credentials, settings)
+        user_id = uuid.UUID(payload["sub"])
+    except (jwt.InvalidTokenError, KeyError, ValueError):
+        raise unauthorized
+
+    user = db.get(User, user_id)
+    if user is None or not user.is_active:
+        raise unauthorized
+    return user
+```
+
+The `Annotated[..., Depends(bearer_scheme)]` on `credentials` is what makes FastAPI extract and parse the `Authorization: Bearer ...` header before calling this function.
+
+### 8.3 The dependency alias
+
+**Append:**
+
+```python
+CurrentUserDep = Annotated[User, Depends(get_current_user)]
+```
+
+Now any route can write `current_user: CurrentUserDep` and receive the authenticated `User`.
+
+**▶ Checkpoint:** `uv run python -c "from app.api.dependencies import CurrentUserDep; print('dependency ok')"`
+
+---
+
+## Step 9: Add the Auth Routes
+
+Create one new file in four pieces, then register it in the aggregator router.
+
+### 9.1 File skeleton
+
+Create [`app/api/routes/auth.py`](../app/api/routes/auth.py) with:
+
+```python
+from fastapi import APIRouter, status
+
+from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep
+from app.schemas.auth import (
+    GoogleLoginRequest,
+    LoginRequest,
+    RefreshRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserRead,
+)
+from app.services import auth_service
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+```
+
+Keep routes thin: they only validate input and call a service function.
+
+### 9.2 Register and login endpoints
+
+**Append:**
+
+```python
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def register(
+    payload: RegisterRequest, db: DbDep, settings: SettingsDep
+) -> TokenResponse:
+    return auth_service.register_with_email(db, payload, settings)
+
+
+@router.post("/login", response_model=TokenResponse)
+def login(
+    payload: LoginRequest, db: DbDep, settings: SettingsDep
+) -> TokenResponse:
+    return auth_service.login_with_email(db, payload, settings)
+```
+
+### 9.3 Google, refresh, and logout endpoints
+
+**Append:**
+
+```python
+@router.post("/google", response_model=TokenResponse)
+def google_login(
+    payload: GoogleLoginRequest, db: DbDep, settings: SettingsDep
+) -> TokenResponse:
+    return auth_service.login_with_google(db, payload.id_token, settings)
+
+
+@router.post("/refresh", response_model=TokenResponse)
+def refresh(
+    payload: RefreshRequest, db: DbDep, settings: SettingsDep
+) -> TokenResponse:
+    return auth_service.rotate_refresh_token(
+        db, payload.refresh_token, settings
+    )
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(payload: RefreshRequest, db: DbDep) -> None:
+    auth_service.revoke_refresh_token(db, payload.refresh_token)
+```
+
+### 9.4 The `/me` endpoint
+
+**Append:**
+
+```python
+@router.get("/me", response_model=UserRead)
+def read_me(current_user: CurrentUserDep) -> UserRead:
+    return current_user
+```
+
+Notice there is no `db` parameter here — `CurrentUserDep` already loads the user from the DB.
+
+### 9.5 Register the router
+
+Edit [`app/api/router.py`](../app/api/router.py): add `auth` to the import and one `include_router` line.
+
+```python
+from fastapi import APIRouter
+
+from app.api.routes import auth, health
+
+api_router = APIRouter()
+api_router.include_router(health.router)
+api_router.include_router(auth.router)
+```
+
+[`app/main.py`](../app/main.py) already mounts `api_router` with `prefix=settings.api_v1_prefix`, so **no change is needed there**. Start the app with `uv run fastapi dev` and open `/docs` — you should see:
+
+- `POST /api/v1/auth/register`
+- `POST /api/v1/auth/login`
+- `POST /api/v1/auth/google`
+- `POST /api/v1/auth/refresh`
+- `POST /api/v1/auth/logout`
+- `GET /api/v1/auth/me`
+
+There is currently **no `CORSMiddleware`** in `app/main.py`. Only add it if a browser frontend on another origin calls the API, with explicit `allow_origins` (never `*` with credentials).
+
+---
+
+## Step 10: Google Cloud Console Setup ⚠️ External
+
+1. Go to Google Cloud Console → **APIs & Services → Credentials**.
+2. Configure the **OAuth consent screen**.
+3. Create an **OAuth 2.0 Client ID** (type: _Web application_).
+4. Add your frontend origin(s) to **Authorized JavaScript origins** (e.g., `http://localhost:3000` for dev).
+5. Copy the **Client ID** into `GOOGLE_CLIENT_ID` in `.env` (and configure the same Client ID in your frontend Google Sign-In button). Currently `.env` holds a placeholder — replace it before testing real Google logins.
+
+---
+
+## Step 11: Verify Everything
+
+### 11.1 Checkpoints you already ran
+
+| After part | Quick check |
+| :--------- | :---------- |
+| 2 | Settings load (`jwt_algorithm`, expiry) |
+| 3.5 | `Base.metadata.tables` has `users`, `auth_identities`, `refresh_tokens` |
+| 4.4 | `alembic current` shows a revision |
+| 5.4 | `verify_password` returns `True` / `False` correctly |
+| 6.3 | `RegisterRequest` normalizes/validates an email |
+| 7.8 | All service functions import |
+| 8.3 | `CurrentUserDep` imports |
+| 9.5 | `/docs` lists all six auth routes |
+
+### 11.2 Pre-flight
+
+- [ ] Run `uv sync`, then `uv run alembic upgrade head` against a running Postgres (`docker compose up -d db`).
+- [x] Fixed the stale [`tests/test_main.py`](../tests/test_main.py) `test_root` assertion to expect the current `RootResponse` body (all 3 existing tests pass).
+- [ ] Add `tests/test_auth.py` using `TestClient`, `app.dependency_overrides[get_db]`, and mocked `google_id_token.verify_oauth2_token` so tests need no real DB or Google calls.
+- [ ] If you keep this guide in Git, remove `concepts` from `.gitignore` or move it to `docs/`.
+
+### 11.3 Auth behavior checklist
+
+- [ ] `POST /api/v1/auth/register` creates `users` + `auth_identities` + `refresh_tokens` and returns tokens.
+- [ ] Registering the same email (even with different casing) returns `409`.
+- [ ] `POST /api/v1/auth/login` succeeds with right password and returns `401` with wrong password or unknown email.
+- [ ] `GET /api/v1/auth/me` returns `401` without a token, `401` with a tampered/expired token, and `200` with a valid access token.
+- [ ] `POST /api/v1/auth/refresh` returns a new token pair and rejects reusing the old refresh token.
+- [ ] `POST /api/v1/auth/logout` revokes the refresh token so subsequent `/refresh` fails with `401`.
+- [ ] `POST /api/v1/auth/google` rejects an invalid token or wrong `aud` (mock `verify_oauth2_token` in unit tests).
+- [ ] If you connect a browser frontend from a different origin, add `CORSMiddleware` in `app/main.py` with explicit `allow_origins` (never `*` with credentials).
+- [ ] If you later move refresh tokens into `HttpOnly` cookies, set `httponly=True`, `secure=True` (in production), and `samesite="lax"`, and add CSRF protection on cookie-authenticated mutations.
+
+Final command:
+
+```bash
+uv run python -m unittest discover -s tests
+```

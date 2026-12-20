@@ -14,7 +14,15 @@ class TestMainRoutes(unittest.TestCase):
     def test_root(self) -> None:
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"message": "Welcome to AIO Chat Backend"})
+        self.assertEqual(
+            response.json(),
+            {
+                "success": True,
+                "status_code": 200,
+                "data": {"message": "Welcome to AIO Chat Backend!"},
+                "meta_data": None,
+            },
+        )
 
     def test_health(self) -> None:
         response = self.client.get("/api/v1/health")

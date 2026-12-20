@@ -33,19 +33,19 @@ refresh/logout         → service rotates/revokes a hashed refresh token row
 
 ## Current status (verified against the code)
 
-| Step | Status | Evidence / what is left |
-| :--- | :----- | :---------------------- |
-| 1. Packages | ✅ Done | All required packages are in `pyproject.toml` (`uv sync` to install) |
-| 2. Settings + `.env` | ✅ Done | `jwt_secret_key`, `jwt_algorithm`, `access_token_expire_minutes`, `refresh_token_expire_days`, `google_client_id` already in `app/core/config.py`; keys present in `.env`, `.env.example`, and `docker-compose.yml` |
-| 3. ORM models | ⚠️ Stub | `app/models/auth.py` only contains an empty `User` class; `app/models/__init__.py` is empty |
-| 4. Alembic migrations | ❌ Todo | `alembic` is installed, but there is no `alembic/` directory or migration yet |
-| 5. Security helpers | ❌ Todo | No `app/core/security.py` |
-| 6. Pydantic schemas | ❌ Todo | No `app/schemas/auth.py` |
-| 7. Auth service | ❌ Todo | `app/services/` only has an empty `__init__.py` |
-| 8. `CurrentUserDep` | ❌ Todo | `app/api/dependencies.py` has only `SettingsDep` and `DbDep` |
-| 9. Auth routes | ❌ Todo | No `app/api/routes/auth.py`; `app/api/router.py` only includes `health` |
-| 10. Google Cloud Console | ⚠️ External | Requires your own OAuth client ID (a placeholder value is already in `.env`) |
-| 11. Verification tests | ❌ Todo | No auth tests yet; existing `tests/test_main.py::test_root` was stale but has been fixed (all 3 current tests pass) |
+| Step                     | Status      | Evidence / what is left                                                                                                                                                                                             |
+| :----------------------- | :---------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Packages              | ✅ Done     | All required packages are in `pyproject.toml` (`uv sync` to install)                                                                                                                                                |
+| 2. Settings + `.env`     | ✅ Done     | `jwt_secret_key`, `jwt_algorithm`, `access_token_expire_minutes`, `refresh_token_expire_days`, `google_client_id` already in `app/core/config.py`; keys present in `.env`, `.env.example`, and `docker-compose.yml` |
+| 3. ORM models            | ⚠️ Stub     | `app/models/auth.py` only contains an empty `User` class; `app/models/__init__.py` is empty                                                                                                                         |
+| 4. Alembic migrations    | ❌ Todo     | `alembic` is installed, but there is no `alembic/` directory or migration yet                                                                                                                                       |
+| 5. Security helpers      | ❌ Todo     | No `app/core/security.py`                                                                                                                                                                                           |
+| 6. Pydantic schemas      | ❌ Todo     | No `app/schemas/auth.py`                                                                                                                                                                                            |
+| 7. Auth service          | ❌ Todo     | `app/services/` only has an empty `__init__.py`                                                                                                                                                                     |
+| 8. `CurrentUserDep`      | ❌ Todo     | `app/api/dependencies.py` has only `SettingsDep` and `DbDep`                                                                                                                                                        |
+| 9. Auth routes           | ❌ Todo     | No `app/api/routes/auth.py`; `app/api/router.py` only includes `health`                                                                                                                                             |
+| 10. Google Cloud Console | ⚠️ External | Requires your own OAuth client ID (a placeholder value is already in `.env`)                                                                                                                                        |
+| 11. Verification tests   | ❌ Todo     | No auth tests yet; existing `tests/test_main.py::test_root` was stale but has been fixed (all 3 current tests pass)                                                                                                 |
 
 ---
 
@@ -221,7 +221,7 @@ class AuthIdentity(Base):
     user: Mapped["User"] = relationship(back_populates="identities")
 ```
 
-Why: one `User` can have an email identity *and* a Google identity. The unique constraint stops the same Google `sub` being linked twice.
+Why: one `User` can have an email identity _and_ a Google identity. The unique constraint stops the same Google `sub` being linked twice.
 
 ### 3.4 Append the `refresh_tokens` table
 
@@ -595,7 +595,7 @@ def login_with_email(
     return issue_tokens(db, user, settings)
 ```
 
-Why: unknown email and wrong password both return the *same* 401 message, so an attacker cannot enumerate registered emails.
+Why: unknown email and wrong password both return the _same_ 401 message, so an attacker cannot enumerate registered emails.
 
 ### 7.5 `_resolve_google_user` — find or create the user
 
@@ -943,16 +943,16 @@ There is currently **no `CORSMiddleware`** in `app/main.py`. Only add it if a br
 
 ### 11.1 Checkpoints you already ran
 
-| After part | Quick check |
-| :--------- | :---------- |
-| 2 | Settings load (`jwt_algorithm`, expiry) |
-| 3.5 | `Base.metadata.tables` has `users`, `auth_identities`, `refresh_tokens` |
-| 4.4 | `alembic current` shows a revision |
-| 5.4 | `verify_password` returns `True` / `False` correctly |
-| 6.3 | `RegisterRequest` normalizes/validates an email |
-| 7.8 | All service functions import |
-| 8.3 | `CurrentUserDep` imports |
-| 9.5 | `/docs` lists all six auth routes |
+| After part | Quick check                                                             |
+| :--------- | :---------------------------------------------------------------------- |
+| 2          | Settings load (`jwt_algorithm`, expiry)                                 |
+| 3.5        | `Base.metadata.tables` has `users`, `auth_identities`, `refresh_tokens` |
+| 4.4        | `alembic current` shows a revision                                      |
+| 5.4        | `verify_password` returns `True` / `False` correctly                    |
+| 6.3        | `RegisterRequest` normalizes/validates an email                         |
+| 7.8        | All service functions import                                            |
+| 8.3        | `CurrentUserDep` imports                                                |
+| 9.5        | `/docs` lists all six auth routes                                       |
 
 ### 11.2 Pre-flight
 

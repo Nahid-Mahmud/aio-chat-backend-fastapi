@@ -37,9 +37,9 @@ refresh/logout         → service rotates/revokes a hashed refresh token row
 | :----------------------- | :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Packages              | ✅ Done        | All required packages are in `pyproject.toml` (`uv sync` to install)                                                                                                                                                |
 | 2. Settings + `.env`     | ✅ Done        | `jwt_secret_key`, `jwt_algorithm`, `access_token_expire_minutes`, `refresh_token_expire_days`, `google_client_id` already in `app/core/config.py`; keys present in `.env`, `.env.example`, and `docker-compose.yml` |
-| 3. ORM models            | ⚠️ In progress | Committed `User` has only `id`; your working copy already has the 3.1 columns + 3.2 timestamps. No `AuthIdentity`/`RefreshToken` yet; `app/models/__init__.py` is empty.                                            |
-| 4. Alembic migrations    | ❌ Todo        | `alembic` is installed, but there is no `alembic/` directory or migration yet                                                                                                                                       |
-| 5. Security helpers      | ❌ Todo        | No `app/core/security.py`                                                                                                                                                                                           |
+| 3. ORM models            | ✅ Done        | `User`, `AuthIdentity`, and `RefreshToken` are implemented in `app/models/auth.py` and exported from `app/models/__init__.py` (mapper check passes)                                                                 |
+| 4. Alembic migrations    | ✅ Done        | `alembic/` initialized (`env.py` configured and `c04b79a6226e_add_auth_tables.py` applied at `head`; `alembic check` clean). Note: `docker-compose.yml` still needs `alembic upgrade head` prepended for containers. |
+| 5. Security helpers      | ✅ Done        | `app/core/security.py` implements `hash_password`, `verify_password`, `create_access_token`, `decode_access_token`, `generate_refresh_token`, and `hash_refresh_token` (checkpoint passes)                        |
 | 6. Pydantic schemas      | ❌ Todo        | No `app/schemas/auth.py`                                                                                                                                                                                            |
 | 7. Auth service          | ❌ Todo        | `app/services/` only has an empty `__init__.py`                                                                                                                                                                     |
 | 8. `CurrentUserDep`      | ❌ Todo        | `app/api/dependencies.py` has only `SettingsDep` and `DbDep`                                                                                                                                                        |
@@ -104,7 +104,7 @@ GOOGLE_CLIENT_ID=your-google-client-id
 
 ---
 
-## Step 3: Build the SQLAlchemy Models (`app/models/auth.py`)
+## Step 3: Build the SQLAlchemy Models (`app/models/auth.py`) ✅ Done
 
 We build three tables like Prisma `User` + `Account` + `RefreshToken`:
 
@@ -288,7 +288,7 @@ Why: Alembic imports `app.models`, and this makes all three classes register on 
 
 ---
 
-## Step 4: Create the Alembic Migration
+## Step 4: Create the Alembic Migration ✅ Done
 
 `alembic` is installed, but there is no `alembic/` directory yet. Do these four sub-steps in order.
 
@@ -340,7 +340,7 @@ uv run alembic upgrade head
 
 ---
 
-## Step 5: Build `app/core/security.py` (pure helpers, no DB)
+## Step 5: Build `app/core/security.py` (pure helpers, no DB) ✅ Done
 
 Create the file in four small pieces. These functions know nothing about users or sessions — they only hash and encode/decode.
 

@@ -1,3 +1,4 @@
+import select
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -10,6 +11,7 @@ from app.core.security import (
     hash_refresh_token,
 )
 from app.models.auth import RefreshToken, User
+from app.schemas.auth import RegisterRequest
 
 
 @dataclass
@@ -22,7 +24,7 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-def issue_tokens(db: Session, user: User, settings: Settings):
+def issue_tokens(db: Session, user: User, settings: Settings) -> TokenPair:
     access_token = create_access_token(user.id, user.token_version, settings)
 
     raw_refresh_token = generate_refresh_token()
@@ -41,8 +43,12 @@ def issue_tokens(db: Session, user: User, settings: Settings):
     return TokenPair(access_token=access_token, refresh_token=raw_refresh_token)
 
 
-def register_with_email():
-    pass
+def register_with_email(
+    db: Session, payload: RegisterRequest, settings: Settings
+) -> tuple[User, TokenPair]:
+
+    email = normalize_email(payload.email)
+    existing = db.scalar(select(User).where(User.email == email))
 
 
 def login_with_email():

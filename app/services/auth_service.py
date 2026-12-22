@@ -2,15 +2,17 @@ import select
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.security import (
     create_access_token,
     generate_refresh_token,
+    hash_password,
     hash_refresh_token,
 )
-from app.models.auth import RefreshToken, User
+from app.models.auth import AuthIdentity, RefreshToken, User
 from app.schemas.auth import RegisterRequest
 
 
@@ -49,6 +51,25 @@ def register_with_email(
 
     email = normalize_email(payload.email)
     existing = db.scalar(select(User).where(User.email == email))
+
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Email already registered"
+        )
+
+    user = User(email=email, full_name=payload.full_name)
+    db.add(user)
+    db.flush()
+
+    db.add(
+        AuthIdentity(
+            user_id=user.id,
+            provider="email",
+            provider_user_id=user.email,
+            password_hash=hash_password(payload.password),
+        )
+    )
+    return user, issue_tokens(db, user, settings)
 
 
 def login_with_email():

@@ -52,7 +52,7 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
 def register(
     payload: RegisterRequest,
     response: Response,
-    db: DbDep,
+    db: DbDep,  # type: ignore[valid-type]
     settings: Settings,  # type: ignore
 ) -> UserRead:
     user, tokens = auth_service.register_with_email(db, payload, settings)

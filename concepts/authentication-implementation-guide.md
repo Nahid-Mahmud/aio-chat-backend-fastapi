@@ -51,7 +51,7 @@ refresh/logout         → route reads refresh_token cookie; service rotates/rev
 | 4. Alembic migrations | ✅ Done | `alembic/env.py` configured; migration `c04b79a6226e_add_auth_tables.py` exists. `docker-compose.yml` already runs `alembic upgrade head` before starting the API. |
 | 5. Security helpers | ✅ Done | `app/core/security.py` implements `hash_password`, `verify_password`, `create_access_token`, `decode_access_token`, `generate_refresh_token`, `hash_refresh_token` (checkpoint passes). |
 | 6. Pydantic schemas | ✅ Done | `app/schemas/auth.py` defines `RegisterRequest`, `LoginRequest`, `GoogleLoginRequest`, `UserRead` (checkpoint passes). |
-| 7. Auth service | 🟡 Partial | `app/services/auth_service.py` has `TokenPair`, `normalize_email`, `issue_tokens` implemented; `register_with_email`, `login_with_email`, `_resolve_google_user`, `login_with_google`, `rotate_refresh_token`, `revoke_refresh_token`, `revoke_all_user_tokens` are stubs (`pass`). |
+| 7. Auth service | 🟡 Partial | `app/services/auth_service.py` has `TokenPair`, `normalize_email`, `issue_tokens`, `register_with_email`, `login_with_email` implemented; `_resolve_google_user`, `login_with_google`, `rotate_refresh_token`, `revoke_refresh_token`, `revoke_all_user_tokens` are stubs (`pass`). |
 | 8. `CurrentUserDep` | ❌ Todo | `app/api/dependencies.py` has only `SettingsDep` and `DbDep`. |
 | 9. Auth routes | ❌ Todo | No `app/api/routes/auth.py`; `app/api/router.py` only includes `health`. |
 | 10. Google Cloud Console | ⚠️ External | Requires your own OAuth client ID (placeholder value in `.env`). |
@@ -764,26 +764,27 @@ def login_with_email(
     payload: LoginRequest,  # LoginRequest (from app.schemas.auth)
     settings: Settings,  # Settings (from app.core.config)
 ) -> tuple[User, TokenPair]:  # User (from app.models.auth), TokenPair (defined in this file)
-    email = normalize_email(payload.email)  # normalize_email (defined in this file)
-    identity = db.scalar(
+    normalized_email = normalize_email(payload.email)  # normalize_email (defined in this file)
+    user_identity = db.scalar(
         select(AuthIdentity).where(  # select (from sqlalchemy), AuthIdentity (from app.models.auth)
             AuthIdentity.provider == "email",
-            AuthIdentity.provider_user_id == email,
+            AuthIdentity.provider_user_id == normalized_email,
         )
     )
 
-    invalid = HTTPException(  # HTTPException (from fastapi)
+    invalid_credentials_error = HTTPException(  # HTTPException (from fastapi)
         status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
         detail="Invalid email or password",
     )
-    if identity is None or identity.password_hash is None:
-        raise invalid
-    if not verify_password(payload.password, identity.password_hash):  # verify_password (from app.core.security)
-        raise invalid
+    if user_identity is None or user_identity.password_hash is None:
+        raise invalid_credentials_error
+    is_password_valid = verify_password(payload.password, user_identity.password_hash)  # verify_password (from app.core.security)
+    if not is_password_valid:
+        raise invalid_credentials_error
 
-    user = db.get(User, identity.user_id)  # User (from app.models.auth)
+    user = db.get(User, user_identity.user_id)  # User (from app.models.auth)
     if user is None or not user.is_active:
-        raise invalid
+        raise invalid_credentials_error
 
     return user, issue_tokens(db, user, settings)  # issue_tokens (defined in this file)
 ```
@@ -804,8 +805,8 @@ def login(
     db: DbDep,  # DbDep (from app.api.dependencies)
     settings: SettingsDep,  # SettingsDep (from app.api.dependencies)
 ) -> UserRead:  # UserRead (from app.schemas.auth)
-    user, tokens = auth_service.login_with_email(db, payload, settings)  # auth_service.login_with_email (from app.services.auth_service)
-    _set_auth_cookies(response, tokens, settings)
+    user, token_pair = auth_service.login_with_email(db, payload, settings)  # auth_service.login_with_email (from app.services.auth_service)
+    _set_auth_cookies(response, token_pair, settings)
     return user
 ```
 
@@ -861,22 +862,22 @@ def get_current_user(
     settings: SettingsDep,  # SettingsDep (defined above)
     access_token: Annotated[str | None, Cookie()] = None,  # Cookie (from fastapi), Annotated (from typing)
 ) -> User:  # User (from app.models.auth)
-    unauthorized = HTTPException(  # HTTPException (from fastapi)
+    unauthorized_error = HTTPException(  # HTTPException (from fastapi)
         status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
         detail="Could not validate credentials",
     )
     if access_token is None:
-        raise unauthorized
+        raise unauthorized_error
 
     try:
-        payload = decode_access_token(access_token, settings)  # decode_access_token (from app.core.security)
-        user_id = uuid.UUID(payload["sub"])  # uuid (stdlib)
+        token_payload = decode_access_token(access_token, settings)  # decode_access_token (from app.core.security)
+        user_id = uuid.UUID(token_payload["sub"])  # uuid (stdlib)
     except (jwt.InvalidTokenError, KeyError, ValueError):  # jwt.InvalidTokenError (from PyJWT)
-        raise unauthorized
+        raise unauthorized_error
 
     user = db.get(User, user_id)  # User (from app.models.auth)
-    if user is None or not user.is_active or payload.get("ver") != user.token_version:
-        raise unauthorized
+    if user is None or not user.is_active or token_payload.get("ver") != user.token_version:
+        raise unauthorized_error
     return user
 
 
@@ -919,24 +920,28 @@ def rotate_refresh_token(
     raw_token: str,
     settings: Settings,  # Settings (from app.core.config)
 ) -> TokenPair:  # TokenPair (defined in this file)
-    invalid = HTTPException(  # HTTPException (from fastapi)
+    invalid_refresh_token_error = HTTPException(  # HTTPException (from fastapi)
         status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
         detail="Invalid refresh token",
     )
-    token_row = db.scalar(
+    stored_refresh_token = db.scalar(
         select(RefreshToken).where(  # select (from sqlalchemy), RefreshToken (from app.models.auth)
             RefreshToken.token_hash == hash_refresh_token(raw_token)  # hash_refresh_token (from app.core.security)
         )
     )
-    now = datetime.now(UTC)  # datetime/UTC (from datetime)
-    if token_row is None or token_row.revoked_at is not None or token_row.expires_at < now:
-        raise invalid
+    current_time = datetime.now(UTC)  # datetime/UTC (from datetime)
+    if (
+        stored_refresh_token is None
+        or stored_refresh_token.revoked_at is not None
+        or stored_refresh_token.expires_at < current_time
+    ):
+        raise invalid_refresh_token_error
 
-    user = db.get(User, token_row.user_id)  # User (from app.models.auth)
+    user = db.get(User, stored_refresh_token.user_id)  # User (from app.models.auth)
     if user is None or not user.is_active:
-        raise invalid
+        raise invalid_refresh_token_error
 
-    token_row.revoked_at = now  # revoke old token (rotation)
+    stored_refresh_token.revoked_at = current_time  # revoke old token (rotation)
     return issue_tokens(db, user, settings)  # issue_tokens (defined in this file)
 ```
 
@@ -967,8 +972,8 @@ def refresh(
             status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
             detail="Missing refresh token",
         )
-    tokens = auth_service.rotate_refresh_token(db, refresh_token, settings)  # auth_service.rotate_refresh_token (from app.services.auth_service)
-    _set_auth_cookies(response, tokens, settings)
+    new_token_pair = auth_service.rotate_refresh_token(db, refresh_token, settings)  # auth_service.rotate_refresh_token (from app.services.auth_service)
+    _set_auth_cookies(response, new_token_pair, settings)
 ```
 
 **▶ Checkpoint:** call `/refresh` with the `refresh_token` cookie set -> `204` + new cookies. Reuse the old refresh token -> `401`.
@@ -981,13 +986,13 @@ def refresh(
 
 ```python
 def revoke_refresh_token(db: Session, raw_token: str) -> None:  # Session (from sqlalchemy.orm)
-    token_row = db.scalar(
+    stored_refresh_token = db.scalar(
         select(RefreshToken).where(  # select (from sqlalchemy), RefreshToken (from app.models.auth)
             RefreshToken.token_hash == hash_refresh_token(raw_token)  # hash_refresh_token (from app.core.security)
         )
     )
-    if token_row is not None and token_row.revoked_at is None:
-        token_row.revoked_at = datetime.now(UTC)  # datetime/UTC (from datetime)
+    if stored_refresh_token is not None and stored_refresh_token.revoked_at is None:
+        stored_refresh_token.revoked_at = datetime.now(UTC)  # datetime/UTC (from datetime)
         db.commit()
 ```
 
@@ -1054,32 +1059,32 @@ Do this last; it depends on external Google setup (Step 10) and is the trickiest
 ### R7.1 Service: fill in `_resolve_google_user`
 
 ```python
-def _resolve_google_user(db: Session, claims: dict) -> User:  # Session (from sqlalchemy.orm), User (from app.models.auth)
-    email = normalize_email(claims["email"])  # normalize_email (defined in this file)
-    google_sub = claims["sub"]
+def _resolve_google_user(db: Session, google_claims: dict) -> User:  # Session (from sqlalchemy.orm), User (from app.models.auth)
+    normalized_email = normalize_email(google_claims["email"])  # normalize_email (defined in this file)
+    google_user_id = google_claims["sub"]
 
-    identity = db.scalar(
+    google_identity = db.scalar(
         select(AuthIdentity).where(  # select (from sqlalchemy), AuthIdentity (from app.models.auth)
             AuthIdentity.provider == "google",
-            AuthIdentity.provider_user_id == google_sub,
+            AuthIdentity.provider_user_id == google_user_id,
         )
     )
-    if identity is not None:
-        user = db.get(User, identity.user_id)  # User (from app.models.auth)
-        if user is None:
+    if google_identity is not None:
+        linked_user = db.get(User, google_identity.user_id)  # User (from app.models.auth)
+        if linked_user is None:
             raise HTTPException(  # HTTPException (from fastapi)
                 status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
                 detail="Invalid Google account",
             )
-        return user
+        return linked_user
 
     # First Google login: link to existing verified email account, or create a new user.
-    user = db.scalar(select(User).where(User.email == email))  # select (from sqlalchemy), User (from app.models.auth)
+    user = db.scalar(select(User).where(User.email == normalized_email))  # select (from sqlalchemy), User (from app.models.auth)
     if user is None:
         user = User(  # User (from app.models.auth)
-            email=email,
-            full_name=claims.get("name"),
-            avatar_url=claims.get("picture"),
+            email=normalized_email,
+            full_name=google_claims.get("name"),
+            avatar_url=google_claims.get("picture"),
             email_verified=True,
         )
         db.add(user)
@@ -1091,7 +1096,13 @@ def _resolve_google_user(db: Session, claims: dict) -> User:  # Session (from sq
             detail="Verify your email before linking a Google account",
         )
 
-    db.add(AuthIdentity(user_id=user.id, provider="google", provider_user_id=google_sub))  # AuthIdentity (from app.models.auth)
+    db.add(
+        AuthIdentity(  # AuthIdentity (from app.models.auth)
+            user_id=user.id,
+            provider="google",
+            provider_user_id=google_user_id,
+        )
+    )
     return user
 ```
 
@@ -1106,24 +1117,24 @@ def login_with_google(
     settings: Settings,  # Settings (from app.core.config)
 ) -> tuple[User, TokenPair]:  # User (from app.models.auth), TokenPair (defined in this file)
     try:
-        claims = google_id_token.verify_oauth2_token(  # google_id_token (from google.oauth2)
+        google_claims = google_id_token.verify_oauth2_token(  # google_id_token (from google.oauth2)
             id_token,
             google_requests.Request(),  # google_requests (from google.auth.transport)
             settings.google_client_id,
         )
-    except ValueError as exc:
+    except ValueError as verification_error:
         raise HTTPException(  # HTTPException (from fastapi)
             status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
             detail="Invalid Google token",
-        ) from exc
+        ) from verification_error
 
-    if claims.get("email_verified") is not True:
+    if google_claims.get("email_verified") is not True:
         raise HTTPException(  # HTTPException (from fastapi)
             status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
             detail="Google email is not verified",
         )
 
-    user = _resolve_google_user(db, claims)  # _resolve_google_user (defined in this file)
+    user = _resolve_google_user(db, google_claims)  # _resolve_google_user (defined in this file)
     if not user.is_active:
         raise HTTPException(  # HTTPException (from fastapi)
             status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
@@ -1144,8 +1155,8 @@ def google_login(
     db: DbDep,  # DbDep (from app.api.dependencies)
     settings: SettingsDep,  # SettingsDep (from app.api.dependencies)
 ) -> UserRead:  # UserRead (from app.schemas.auth)
-    user, tokens = auth_service.login_with_google(db, payload.id_token, settings)  # auth_service.login_with_google (from app.services.auth_service)
-    _set_auth_cookies(response, tokens, settings)
+    user, token_pair = auth_service.login_with_google(db, payload.id_token, settings)  # auth_service.login_with_google (from app.services.auth_service)
+    _set_auth_cookies(response, token_pair, settings)
     return user
 ```
 

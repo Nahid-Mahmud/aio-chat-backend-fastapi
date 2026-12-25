@@ -11,9 +11,10 @@ from app.core.security import (
     generate_refresh_token,
     hash_password,
     hash_refresh_token,
+    verify_password,
 )
 from app.models.auth import AuthIdentity, RefreshToken, User
-from app.schemas.auth import RegisterRequest
+from app.schemas.auth import LoginRequest, RegisterRequest
 
 
 @dataclass
@@ -72,8 +73,36 @@ def register_with_email(
     return user, issue_tokens(db, user, settings)
 
 
-def login_with_email():
-    pass
+def login_with_email(
+    db: Session, payload: LoginRequest, settings: Settings
+) -> tuple[User, TokenPair]:
+    normalized_email = normalize_email(payload.email)
+
+    user_identity = db.scalar(
+        select(AuthIdentity).where(
+            AuthIdentity.provider == "email",
+            AuthIdentity.provider_user_id == normalized_email,
+        )
+    )
+
+    invalid_credentials_error = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid email or password",
+    )
+
+    if user_identity is None or user_identity.password_hash is None:
+        raise invalid_credentials_error
+
+    is_password_valid = verify_password(payload.password, user_identity.password_hash)
+
+    if not is_password_valid:
+        raise invalid_credentials_error
+
+    user = db.get(User, user_identity.user_id)
+    if user is None or not user.is_active:
+        raise invalid_credentials_error
+
+    return user, issue_tokens(db, user, settings)
 
 
 def _resolve_google_user():

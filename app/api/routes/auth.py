@@ -67,3 +67,8 @@ def login(
     user, token_pair = auth_service.login_with_email(db, payload, settings)
     _set_aut_cookies(response, token_pair, settings)
     return user
+
+
+@router.get("/me")
+def read_me():
+    pass

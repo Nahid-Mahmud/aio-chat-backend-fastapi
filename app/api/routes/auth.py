@@ -50,7 +50,11 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
 def register(
-    payload: RegisterRequest, response: Response, db: DbDep, settings: Settings
+    payload: RegisterRequest,
+    response: Response,
+    db: DbDep,
+    settings: Settings,  # type: ignore
 ) -> UserRead:
     user, tokens = auth_service.register_with_email(db, payload, settings)
     _set_aut_cookies(response, tokens, settings)
+    return user

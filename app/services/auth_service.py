@@ -113,8 +113,37 @@ def login_with_google():
     pass
 
 
-def rotate_refresh_token():
-    pass
+def rotate_refresh_token(
+    db: Session,
+    raw_token: str,
+    settings: Settings,
+) -> TokenPair:
+    invalid_refresh_token_error = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid refresh token",
+    )
+    stored_refresh_token = db.scalar(
+        select(RefreshToken).where(
+            RefreshToken.token_hash == hash_refresh_token(raw_token)
+        )
+    )
+
+    current_time = datetime.now(UTC)
+
+    if (
+        stored_refresh_token is None
+        or stored_refresh_token.revoked_at is not None
+        or stored_refresh_token.expires_at < current_time
+    ):
+        raise invalid_refresh_token_error
+
+    user = db.get(User, stored_refresh_token.user_id)
+    if user is None or not user.is_active:
+        raise invalid_refresh_token_error
+
+    stored_refresh_token.revoked_at = current_time
+
+    return issue_tokens(db, user, settings)
 
 
 def revoke_refresh_token():

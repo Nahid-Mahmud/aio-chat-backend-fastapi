@@ -1,6 +1,9 @@
+import json
 from functools import lru_cache
+from typing import Annotated
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -16,12 +19,47 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     debug: bool = False
     database_url: str
+    
+    cors_origins: Annotated[list[str], NoDecode] = []
 
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
     google_client_id: str
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: object) -> list[str]:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("cors_origins JSON value must be a list")
+                items = parsed
+            else:
+                items = raw.split(",")
+        elif isinstance(value, (list, tuple)):
+            items = list(value)
+        else:
+            raise ValueError("cors_origins must be a list or string")  # noqa: TRY004
+
+        origins: list[str] = []
+        for item in items:
+            if not isinstance(item, str):
+                raise ValueError("Each CORS origin must be a string")  # noqa: TRY004
+            origin = item.strip().rstrip("/")
+            if not origin:
+                continue
+            if origin == "*":
+                raise ValueError(
+                    "Wildcard '*' is not allowed in cors_origins when credentials are enabled"
+                )
+            origins.append(origin)
+        return origins
 
 
 @lru_cache

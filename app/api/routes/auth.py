@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Cookie, HTTPException, Response, status
 
 from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep
 from app.core.config import Settings
@@ -13,7 +15,9 @@ def _is_secure_cookie(settings: Settings) -> bool:
     return settings.environment == "production" and not settings.debug
 
 
-def _set_auth_cookies(response: Response, tokens: TokenPair, settings: Settings) -> None:
+def _set_auth_cookies(
+    response: Response, tokens: TokenPair, settings: Settings
+) -> None:
     secure = _is_secure_cookie(settings)
 
     response.set_cookie(
@@ -72,3 +76,20 @@ def login(
 @router.get("/me", response_model=UserRead)
 def read_me(current_user: CurrentUserDep) -> UserRead:
     return current_user
+
+
+@router.post("/refresh", status_code=status.HTTP_204_NO_CONTENT)
+def refresh(
+    response: Response,
+    db: DbDep,
+    settings: SettingsDep,
+    refresh_token: Annotated[str | None, Cookie()] = None,
+) -> None:
+    if refresh_token is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing refresh token",
+        )
+    new_token_pair = auth_service.rotate_refresh_token(db, refresh_token, settings)
+
+    _set_auth_cookies(response, new_token_pair, settings)

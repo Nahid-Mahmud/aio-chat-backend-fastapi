@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Response, status
 
-from app.api.dependencies import DbDep, SettingsDep
+from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep
 from app.core.config import Settings
 from app.schemas.auth import LoginRequest, RegisterRequest, UserRead
 from app.services import auth_service
@@ -13,7 +13,7 @@ def _is_secure_cookie(settings: Settings) -> bool:
     return settings.environment == "production" and not settings.debug
 
 
-def _set_aut_cookies(response: Response, tokens: TokenPair, settings: Settings) -> None:
+def _set_auth_cookies(response: Response, tokens: TokenPair, settings: Settings) -> None:
     secure = _is_secure_cookie(settings)
 
     response.set_cookie(
@@ -56,19 +56,19 @@ def register(
     settings: SettingsDep,  # type: ignore
 ) -> UserRead:
     user, tokens = auth_service.register_with_email(db, payload, settings)
-    _set_aut_cookies(response, tokens, settings)
+    _set_auth_cookies(response, tokens, settings)
     return user
 
 
-@router.post("/login", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+@router.post("/login", response_model=UserRead, status_code=status.HTTP_200_OK)
 def login(
     payload: LoginRequest, response: Response, db: DbDep, settings: SettingsDep
 ) -> UserRead:
     user, token_pair = auth_service.login_with_email(db, payload, settings)
-    _set_aut_cookies(response, token_pair, settings)
+    _set_auth_cookies(response, token_pair, settings)
     return user
 
 
-@router.get("/me")
-def read_me():
-    pass
+@router.get("/me", response_model=UserRead)
+def read_me(current_user: CurrentUserDep) -> UserRead:
+    return current_user

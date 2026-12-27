@@ -27,8 +27,8 @@ DbDep = Annotated[Session, Depends(get_db)]
 
 
 def get_current_user(
-    db: DbDep, settings: SettingsDep, access_token: Annotated[str | None, Cookie] = None
-) -> None:
+    db: DbDep, settings: SettingsDep, access_token: Annotated[str | None, Cookie()] = None
+) -> User:
     unauthorized_error = HTTPException(  # HTTPException (from fastapi)
         status_code=status.HTTP_401_UNAUTHORIZED,  # status (from fastapi)
         detail="Could not validate credentials",

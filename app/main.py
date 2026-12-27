@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.core.config import get_settings
+from app.core.middleware import SecurityHeadersMiddleware
 from app.schemas.common import RootResponse
 
 settings = get_settings()
@@ -19,6 +20,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+# Register after CORSMiddleware so it wraps outermost (LIFO) and covers preflight responses too.
+app.add_middleware(
+    SecurityHeadersMiddleware,
+    enable_hsts=settings.environment.lower() == "production",
 )
 
 app.include_router(api_router, prefix=settings.api_v1_prefix)

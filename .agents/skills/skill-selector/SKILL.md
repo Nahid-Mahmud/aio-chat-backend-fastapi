@@ -14,7 +14,7 @@ Systematic workflow to evaluate task requirements, discover available skills, an
 ## When to Run
 
 - At the start of new tasks or features before writing code.
-- When a task spans multiple dimensions (e.g., new FastAPI route + dependency + Pydantic schema + explaining how it works).
+- When a task spans multiple dimensions (e.g., new FastAPI route + dependency + Pydantic schema + tests + explaining how it works).
 - When the user asks to pick, find, recommend, or load skills.
 - After adding or upgrading dependencies in `pyproject.toml` (check for newly bundled library skills).
 - When hitting unexpected domain-specific hurdles mid-task.
@@ -32,7 +32,8 @@ Break the task into technical dimensions relevant to this repository:
 - **Validation & Serialization:** Pydantic models (`app/schemas/`), request/parameter models, response types and `response_model`.
 - **Database & ORM:** SQLAlchemy 2.x engine/sessions (`app/core/database.py`), models (`app/models/`), PostgreSQL 16 + `psycopg` v3, health checks.
 - **Services & Business Logic:** Service layer (`app/services/`) keeping route handlers thin.
-- **Testing & Ops:** `unittest` + `TestClient` (`tests/`), `dependency_overrides`, `uv` tooling, `Dockerfile` / `docker-compose.yml`.
+- **Testing & Quality:** Unit, integration, or end-to-end tests, test cases, coverage, TDD, regression tests, bug fixes, and failing tests (`unittest` + `TestClient` in `tests/`, `dependency_overrides`).
+- **Ops:** `uv` tooling, `Dockerfile` / `docker-compose.yml`.
 - **Learning & Code Explanations:** "How does X work", walkthroughs, mental models, `docs/` and `concepts/` notes.
 - **Skill Management:** Discovering, installing, checking, or repairing package-bundled skills via `library-skills`.
 - **Communication Mode:** Active voice/brevity modifiers (e.g., `caveman`).
@@ -53,13 +54,15 @@ Apply selection rules:
 - **Single vs. Multi-skill:** Combine skills when a task spans domains.
   - _Example:_ Adding a new FastAPI endpoint with typed request/response schemas and `get_db` dependency requires:
     `fastapi` (patterns for `Annotated`, `APIRouter`, responses, dependencies).
+  - _Example:_ Adding a FastAPI endpoint with tests, fixing a reported bug, or debugging failing route tests requires:
+    `fastapi` + `writing-tests` (and never weaken assertions to get a green run).
   - _Example:_ Implementing a FastAPI endpoint and explaining how the dependency injection flow works requires:
     `fastapi` + `code-concept-explainer`.
   - _Example:_ Upgrading `fastapi` or `sqlalchemy` and checking for new official guidance requires:
     `library-skills` (+ `fastapi` if FastAPI code changes).
 - **Rule of Specificity:** Prefer narrower, library-official, or repo-tailored skills over generic ones.
 - **Communication Mode:** Always retain active communication skills (e.g., `caveman`) until the user turns them off.
-- **Honest Gaps:** If a task needs a domain with no installed skill yet (e.g., Alembic migrations, SQLAlchemy patterns, pytest, auth/JWT), note the gap instead of assuming nonexistent skills. Check `uvx library-skills list` or available marketplace plugins if helpful.
+- **Honest Gaps:** If a task needs a domain with no installed skill yet (e.g., Alembic migrations, SQLAlchemy patterns, auth/JWT), note the gap instead of assuming nonexistent skills. Check `uvx library-skills list` or available marketplace plugins if helpful.
 
 ### 4. Load Selected Skills
 
@@ -71,20 +74,21 @@ For each selected skill:
 
 ### 5. Dynamic Re-evaluation
 
-If task scope changes or new requirements appear mid-implementation (e.g., switching from coding to explaining a concept, or discovering a broken skill symlink), pause and evaluate whether an additional skill should be loaded.
+If task scope changes or new requirements appear mid-implementation (e.g., hitting failing tests, switching from coding to writing tests or explaining a concept, or discovering a broken skill symlink), pause and evaluate whether an additional skill should be loaded.
 
 ---
 
 ## Skill Selection Matrix (Repository Quick Reference)
 
-| Task Domain                                            | Primary Skill(s)         | Secondary / Complementary Skill(s) |
-| :----------------------------------------------------- | :----------------------- | :--------------------------------- |
-| FastAPI Routes, `APIRouter`, Streaming, OpenTelemetry  | `fastapi`                | —                                  |
-| Dependencies (`Annotated`, `Depends`, `scope="lifespan"`) | `fastapi`             | —                                  |
-| Pydantic Request/Response/Parameter Models             | `fastapi`                | —                                  |
-| FastAPI Upgrades / Legacy Pattern Fixes                | `fastapi`                | `library-skills`                   |
-| Explaining Code, Architecture, Flows, or Packages      | `code-concept-explainer` | `fastapi` (for FastAPI internals)  |
-| Discovering / Installing / Checking Package Skills     | `library-skills`         | —                                  |
-| Terse / Token-Efficient Responses                      | `caveman`                | —                                  |
+| Task Domain                                                             | Primary Skill(s)         | Secondary / Complementary Skill(s)                        |
+| :---------------------------------------------------------------------- | :----------------------- | :-------------------------------------------------------- |
+| FastAPI Routes, `APIRouter`, Streaming, OpenTelemetry                   | `fastapi`                | `writing-tests` (for tests or bug fixes)                  |
+| Dependencies (`Annotated`, `Depends`, `scope="lifespan"`)               | `fastapi`                | —                                                         |
+| Pydantic Request/Response/Parameter Models                              | `fastapi`                | —                                                         |
+| FastAPI Upgrades / Legacy Pattern Fixes                                 | `fastapi`                | `library-skills`                                          |
+| Unit / Integration / E2E Tests, Coverage, TDD, Failing Tests, Bug Fixes | `writing-tests`          | `fastapi` (for FastAPI routes / `TestClient` / overrides) |
+| Explaining Code, Architecture, Flows, or Packages                       | `code-concept-explainer` | `fastapi` (for FastAPI internals)                         |
+| Discovering / Installing / Checking Package Skills                      | `library-skills`         | —                                                         |
+| Terse / Token-Efficient Responses                                       | `caveman`                | —                                                         |
 
 > Note: Keep this table aligned with `.agents/skills/` whenever skills are added, removed, or installed via `library-skills`.

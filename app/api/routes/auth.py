@@ -4,7 +4,7 @@ from fastapi import APIRouter, Cookie, HTTPException, Response, status
 
 from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep
 from app.core.config import Settings
-from app.schemas.auth import LoginRequest, RegisterRequest, UserRead
+from app.schemas.auth import GoogleLoginRequest, LoginRequest, RegisterRequest, UserRead
 from app.services import auth_service
 from app.services.auth_service import TokenPair
 
@@ -93,3 +93,38 @@ def refresh(
     new_token_pair = auth_service.rotate_refresh_token(db, refresh_token, settings)
 
     _set_auth_cookies(response, new_token_pair, settings)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    response: Response,
+    db: DbDep,
+    settings: SettingsDep,
+    refresh_token: Annotated[str | None, Cookie()] = None,
+) -> None:
+    if refresh_token is not None:
+        auth_service.revoke_refresh_token(db, refresh_token)
+    _clear_auth_cookies(response, settings)
+
+
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all(
+    response: Response,
+    current_user: CurrentUserDep,
+    db: DbDep,
+    settings: SettingsDep,
+) -> None:
+    auth_service.revoke_all_user_tokens(db, current_user)
+    _clear_auth_cookies(response, settings)
+
+
+@router.post("/google", response_model=UserRead)
+def google_login(
+    payload: GoogleLoginRequest,
+    response: Response,
+    db: DbDep,
+    settings: SettingsDep,
+) -> UserRead:
+    user, token_pair = auth_service.login_with_google(db, payload.id_token, settings)
+    _set_auth_cookies(response, token_pair, settings)
+    return user

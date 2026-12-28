@@ -2,7 +2,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -105,12 +107,95 @@ def login_with_email(
     return user, issue_tokens(db, user, settings)
 
 
-def _resolve_google_user():
-    pass
+def _resolve_google_user(db: Session, google_claims: dict) -> User:
+    raw_email = google_claims.get("email")
+    google_user_id = google_claims.get("sub")
+    if (
+        not isinstance(raw_email, str)
+        or not raw_email.strip()
+        or not isinstance(google_user_id, str)
+        or not google_user_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google token",
+        )
+
+    normalized_email = normalize_email(raw_email)
+
+    google_identity = db.scalar(
+        select(AuthIdentity).where(
+            AuthIdentity.provider == "google",
+            AuthIdentity.provider_user_id == google_user_id,
+        )
+    )
+    if google_identity is not None:
+        linked_user = db.get(User, google_identity.user_id)
+        if linked_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Google account",
+            )
+        return linked_user
+
+    # First Google login: link to existing verified email account, or create a new user.
+    user = db.scalar(select(User).where(User.email == normalized_email))
+    if user is None:
+        user = User(
+            email=normalized_email,
+            full_name=google_claims.get("name"),
+            avatar_url=google_claims.get("picture"),
+            email_verified=True,
+        )
+        db.add(user)
+        db.flush()
+    elif not user.email_verified:
+        # Do NOT auto-link to an unverified email/password account.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Verify your email before linking a Google account",
+        )
+
+    db.add(
+        AuthIdentity(
+            user_id=user.id,
+            provider="google",
+            provider_user_id=google_user_id,
+        )
+    )
+    return user
 
 
-def login_with_google():
-    pass
+def login_with_google(
+    db: Session,
+    id_token: str,
+    settings: Settings,
+) -> tuple[User, TokenPair]:
+    try:
+        google_claims = google_id_token.verify_oauth2_token(
+            id_token,
+            google_requests.Request(),
+            settings.google_client_id,
+        )
+    except ValueError as verification_error:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google token",
+        ) from verification_error
+
+    if google_claims.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google email is not verified",
+        )
+
+    user = _resolve_google_user(db, google_claims)
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is inactive",
+        )
+    return user, issue_tokens(db, user, settings)
 
 
 def rotate_refresh_token(
@@ -146,9 +231,22 @@ def rotate_refresh_token(
     return issue_tokens(db, user, settings)
 
 
-def revoke_refresh_token():
-    pass
+def revoke_refresh_token(db: Session, raw_token: str) -> None:
+    stored_refresh_token = db.scalar(
+        select(RefreshToken).where(
+            RefreshToken.token_hash == hash_refresh_token(raw_token)
+        )
+    )
+    if stored_refresh_token is not None and stored_refresh_token.revoked_at is None:
+        stored_refresh_token.revoked_at = datetime.now(UTC)
+        db.commit()
 
 
-def revoke_all_user_tokens():
-    pass
+def revoke_all_user_tokens(db: Session, user: User) -> None:
+    user.token_version += 1
+    db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(UTC))
+    )
+    db.commit()

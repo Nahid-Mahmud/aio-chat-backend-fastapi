@@ -11,14 +11,9 @@ from app.services.auth_service import TokenPair
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _is_secure_cookie(settings: Settings) -> bool:
-    return settings.environment == "production" and not settings.debug
-
-
 def _set_auth_cookies(
     response: Response, tokens: TokenPair, settings: Settings
 ) -> None:
-    secure = _is_secure_cookie(settings)
 
     response.set_cookie(
         key="access_token",
@@ -42,13 +37,13 @@ def _set_auth_cookies(
 
 
 def _clear_auth_cookies(response: Response, settings: Settings) -> None:
-    secure = _is_secure_cookie(settings)
-    response.delete_cookie("access_token", path="/", samesite="lax", secure=secure)
+
+    response.delete_cookie("access_token", path="/", samesite="lax", secure=True)
     response.delete_cookie(
         "refresh_token",
         path="/",
         samesite="lax",
-        secure=secure,
+        secure=True,
     )
 
 

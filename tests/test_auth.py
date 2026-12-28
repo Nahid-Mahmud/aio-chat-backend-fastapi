@@ -229,9 +229,7 @@ class AuthTestCase(unittest.TestCase):
 
         refresh_attrs = _parse_cookie_attributes(by_name["refresh_token"])
         self.assertIs(refresh_attrs.get("httponly"), True)
-        self.assertEqual(
-            refresh_attrs.get("path"), f"{self.settings.api_v1_prefix}/auth"
-        )
+        self.assertEqual(refresh_attrs.get("path"), "/")
         self.assertEqual(str(refresh_attrs.get("samesite")).lower(), "lax")
         self.assertEqual(
             refresh_attrs.get("max-age"),
@@ -247,7 +245,7 @@ class AuthTestCase(unittest.TestCase):
 
         for name, expected_path in (
             ("access_token", "/"),
-            ("refresh_token", f"{self.settings.api_v1_prefix}/auth"),
+            ("refresh_token", "/"),
         ):
             attrs = _parse_cookie_attributes(by_name[name])
             self.assertEqual(attrs.get("max-age"), "0")

@@ -25,7 +25,7 @@ def _set_auth_cookies(
         value=tokens.access_token,
         max_age=settings.access_token_expire_minutes * 60,
         httponly=True,
-        secure=secure,
+        secure=True,
         samesite="lax",
         path="/",
     )
@@ -35,9 +35,9 @@ def _set_auth_cookies(
         value=tokens.refresh_token,
         max_age=settings.refresh_token_expire_days * 86400,
         httponly=True,
-        secure=secure,
+        secure=True,
         samesite="lax",
-        path=f"{settings.api_v1_prefix}/auth",
+        path="/",
     )
 
 
@@ -46,7 +46,7 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
     response.delete_cookie("access_token", path="/", samesite="lax", secure=secure)
     response.delete_cookie(
         "refresh_token",
-        path=f"{settings.api_v1_prefix}/auth",
+        path="/",
         samesite="lax",
         secure=secure,
     )

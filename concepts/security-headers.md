@@ -15,7 +15,7 @@ If you are coming from Node.js/Express where `app.use(helmet())` bundles default
 | `app/core/middleware.py` | Added `SecurityHeadersMiddleware`, `BASE_SECURITY_HEADERS`, `HSTS_HEADER_NAME`, `HSTS_HEADER_VALUE` | Pure ASGI middleware that injects baseline security headers on every HTTP response without `BaseHTTPMiddleware` overhead or external dependencies. |
 | `app/main.py` | Registered `SecurityHeadersMiddleware` after `CORSMiddleware` | Runs outermost (Starlette LIFO order) so headers cover normal routes, errors (`404`/`422`), and `CORSMiddleware` `400` preflight rejections. |
 | `tests/test_main.py` | Added `TestSecurityHeaders` | Verifies middleware order, headers on normal/404/preflight responses, environment-gated HSTS, header override preservation, and non-HTTP passthrough. |
-| `docs/security-headers.md` | Added this guide | Documents the mental model, header breakdown, request flow, intentional omissions, and verification steps. |
+| `concepts/security-headers.md` | Added this guide | Documents the mental model, header breakdown, request flow, intentional omissions, and verification steps. |
 
 No changes were needed to `pyproject.toml`, `app/core/config.py`, `.env.example`, `Dockerfile`, or `docker-compose.yml`—HSTS reuses the existing `ENVIRONMENT` setting (`settings.environment`, defaulting to `"production"`).
 
@@ -141,7 +141,7 @@ The `fastapi run` CLI wrapper used in [`Dockerfile`](../Dockerfile) and [`docker
 - **Registering `SecurityHeadersMiddleware` *before* `CORSMiddleware`:** Because Starlette wraps middleware in LIFO order, placing it before `CORSMiddleware` leaves `400` preflight rejections without security headers.
 - **Sending HSTS on local HTTP:** Never force `Strict-Transport-Security` on `http://localhost` during development; browsers cache it and can refuse plain HTTP requests afterward. [`.env.example`](../.env.example) currently defaults to `ENVIRONMENT=production`, so set `ENVIRONMENT=development` in your local `.env`.
 - **Adding global strict CSP blindly:** If you later add `Content-Security-Policy`, test `/docs` and `/redoc`—or disable docs in production / exempt those paths.
-- **Expecting headers to replace other defenses:** Just like `helmet()`, this is **defense-in-depth**. Keep `CORSMiddleware` ([`docs/cors.md`](./cors.md)), `HttpOnly`/`SameSite`/`Secure` cookies ([`app/api/routes/auth.py`](../app/api/routes/auth.py)), CSRF protection (if using cross-site cookies), and rate limiting in place.
+- **Expecting headers to replace other defenses:** Just like `helmet()`, this is **defense-in-depth**. Keep `CORSMiddleware` ([`concepts/cors.md`](./cors.md)), `HttpOnly`/`SameSite`/`Secure` cookies ([`app/api/routes/auth.py`](../app/api/routes/auth.py)), CSRF protection (if using cross-site cookies), and rate limiting in place.
 - **Production reverse proxy duplication:** If Nginx/Caddy/Cloudflare also sets these headers, make sure the values agree (or let the proxy own `Strict-Transport-Security` so you do not send conflicting policies).
 
 ---
@@ -196,4 +196,4 @@ In development (`ENVIRONMENT=development`), the four base headers should appear 
 - [`app/main.py`](../app/main.py) — middleware registration and ordering
 - [`app/core/config.py`](../app/core/config.py) — `Settings.environment`
 - [`tests/test_main.py`](../tests/test_main.py) — `TestSecurityHeaders` and `TestCors`
-- [`docs/cors.md`](./cors.md) — CORS setup and request flow
+- [`concepts/cors.md`](./cors.md) — CORS setup and request flow

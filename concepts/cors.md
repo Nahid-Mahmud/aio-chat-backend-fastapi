@@ -188,4 +188,4 @@ curl -i http://localhost:8000/api/v1/health \
 - [`app/main.py`](../app/main.py) — `CORSMiddleware` registration
 - [`app/api/routes/auth.py`](../app/api/routes/auth.py) — `HttpOnly` cookie attributes (`samesite`, `secure`)
 - [`tests/test_main.py`](../tests/test_main.py) — `TestCors`
-- [`concepts/authentication-implementation-guide.md`](../concepts/authentication-implementation-guide.md) — auth & CORS checklist
+- [`concepts/authentication-implementation-guide.md`](./authentication-implementation-guide.md) — auth & CORS checklist

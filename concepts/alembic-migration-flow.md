@@ -181,7 +181,7 @@ docker compose exec api uv run --no-sync alembic upgrade head
   - [docker-compose.yml](file:///home/nmdev/Desktop/codes/AIO/aio-chat-backend-fastapi/docker-compose.yml)
 - **Related project notes:**
   - [database-and-dependency-injection.md](file:///home/nmdev/Desktop/codes/AIO/aio-chat-backend-fastapi/concepts/database-and-dependency-injection.md)
-  - [database.md](file:///home/nmdev/Desktop/codes/AIO/aio-chat-backend-fastapi/docs/database.md)
+  - [database.md](file:///home/nmdev/Desktop/codes/AIO/aio-chat-backend-fastapi/concepts/database.md)
 - **Next concepts to explore:**
   - Data migrations (using `op.execute()` or SQLAlchemy Core tables inside `upgrade()`)
   - Naming conventions on `Base.metadata` (`MetaData(naming_convention=...)`) so constraint names stay deterministic across environments

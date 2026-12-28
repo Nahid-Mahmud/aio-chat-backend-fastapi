@@ -122,9 +122,10 @@ uv run python -m unittest discover -s tests
 
 ## Additional Documentation
 
-- [Project Explanation](docs/PROJECT_EXPLANATION.md)
-- [App Entrypoint](docs/APP_MAIN_ENTRYPOINT.md)
-- [Database Setup](docs/database.md)
+- [Project Run & Commands Guide](docs/project-run-guide.md)
+- [Project Explanation](concepts/PROJECT_EXPLANATION.md)
+- [App Entrypoint](concepts/APP_MAIN_ENTRYPOINT.md)
+- [Database Setup](concepts/database.md)
 - [Database & Dependency Injection](concepts/database-and-dependency-injection.md)
 - [Authentication Strategies](concepts/authentication-strategies.md)
 - [Authentication Implementation Guide](concepts/authentication-implementation-guide.md)

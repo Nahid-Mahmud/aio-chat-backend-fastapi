@@ -279,3 +279,35 @@ class TestSecurityHeaders(unittest.TestCase):
         asyncio.run(middleware({"type": "lifespan"}, fake_receive, fake_send))
 
         self.assertIs(seen_send[0], fake_send)
+
+
+class TestApiDocsVisibility(unittest.TestCase):
+    def test_docs_enabled_in_development(self) -> None:
+        try:
+            with patch.dict(os.environ, {"ENVIRONMENT": "development"}, clear=False):
+                get_settings.cache_clear()
+                reloaded = importlib.reload(app_main)
+                client = TestClient(reloaded.app)
+
+                for path in ("/docs", "/redoc", "/openapi.json"):
+                    with self.subTest(path=path):
+                        response = client.get(path)
+                        self.assertEqual(response.status_code, 200)
+        finally:
+            get_settings.cache_clear()
+            importlib.reload(app_main)
+
+    def test_docs_disabled_in_production(self) -> None:
+        try:
+            with patch.dict(os.environ, {"ENVIRONMENT": "production"}, clear=False):
+                get_settings.cache_clear()
+                reloaded = importlib.reload(app_main)
+                client = TestClient(reloaded.app)
+
+                for path in ("/docs", "/redoc", "/openapi.json"):
+                    with self.subTest(path=path):
+                        response = client.get(path)
+                        self.assertEqual(response.status_code, 404)
+        finally:
+            get_settings.cache_clear()
+            importlib.reload(app_main)

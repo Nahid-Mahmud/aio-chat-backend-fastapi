@@ -7,11 +7,15 @@ from app.core.middleware import SecurityHeadersMiddleware
 from app.schemas.common import RootResponse
 
 settings = get_settings()
+is_dev = settings.environment.lower() == "development"
 
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     debug=settings.debug,
+    docs_url="/docs" if is_dev else None,
+    redoc_url="/redoc" if is_dev else None,
+    openapi_url="/openapi.json" if is_dev else None,
 )
 
 app.add_middleware(

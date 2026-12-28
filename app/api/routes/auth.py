@@ -36,7 +36,7 @@ def _set_auth_cookies(
     )
 
 
-def _clear_auth_cookies(response: Response, settings: Settings) -> None:
+def _clear_auth_cookies(response: Response) -> None:
 
     response.delete_cookie("access_token", path="/", samesite="lax", secure=True)
     response.delete_cookie(
@@ -94,12 +94,11 @@ def refresh(
 def logout(
     response: Response,
     db: DbDep,
-    settings: SettingsDep,
     refresh_token: Annotated[str | None, Cookie()] = None,
 ) -> None:
     if refresh_token is not None:
         auth_service.revoke_refresh_token(db, refresh_token)
-    _clear_auth_cookies(response, settings)
+    _clear_auth_cookies(response)
 
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
@@ -107,10 +106,9 @@ def logout_all(
     response: Response,
     current_user: CurrentUserDep,
     db: DbDep,
-    settings: SettingsDep,
 ) -> None:
     auth_service.revoke_all_user_tokens(db, current_user)
-    _clear_auth_cookies(response, settings)
+    _clear_auth_cookies(response)
 
 
 @router.post("/google", response_model=UserRead)

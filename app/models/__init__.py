@@ -1,3 +1,4 @@
 from app.models.auth import AuthIdentity, RefreshToken, User
+from app.models.context import ChatContext
 
-__all__ = ["AuthIdentity", "RefreshToken", "User"]
+__all__ = ["AuthIdentity", "ChatContext", "RefreshToken", "User"]

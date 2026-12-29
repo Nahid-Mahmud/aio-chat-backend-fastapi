@@ -3,8 +3,10 @@ import unittest
 import uuid
 from collections.abc import Generator
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 from app.api.dependencies import get_db
 from app.core.ai_models import MAX_IMAGE_DATA_URL_CHARS, MAX_PDF_DATA_URL_CHARS
 from app.core.config import Settings, get_settings
@@ -12,6 +14,7 @@ from app.core.security import create_access_token
 from app.main import app
 from app.models.auth import User
 from app.models.context import ChatContext
+from app.schemas.chat import MAX_TITLE_INPUT_CHARS
 from app.services import chat_service
 from fastapi.testclient import TestClient
 from openai.types.chat import ChatCompletionChunk
@@ -380,3 +383,264 @@ class TestChatRoute(ChatRouteTestCase):
             sent_messages[0],
             {"role": "system", "content": "Context information: Be concise."},
         )
+
+
+class TestSanitizeGeneratedTitle(unittest.TestCase):
+    def test_strips_quotes_prefix_punctuation_and_extra_lines(self) -> None:
+        self.assertEqual(
+            chat_service.sanitize_generated_title('Title: "FastAPI Auth Setup."\nExtra'),
+            "FastAPI Auth Setup",
+        )
+
+    def test_collapses_whitespace_and_truncates_at_word_boundary(self) -> None:
+        long_title = "Comprehensive Guide To FastAPI Authentication And Cookie Security Handling"
+        result = chat_service.sanitize_generated_title(long_title, max_chars=40)
+        self.assertLessEqual(len(result), 40)
+        self.assertEqual(result, "Comprehensive Guide To FastAPI")
+
+    def test_empty_input_returns_empty_string(self) -> None:
+        self.assertEqual(chat_service.sanitize_generated_title("   \n  "), "")
+
+
+class TestGenerateChatTitle(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.settings = Settings(
+            _env_file=None,
+            environment="development",
+            debug=True,
+            database_url="postgresql+psycopg://u:p@localhost:5432/db",
+            jwt_secret_key="test-jwt-secret-key-for-unit-tests-only",
+            jwt_algorithm="HS256",
+            access_token_expire_minutes=15,
+            refresh_token_expire_days=30,
+            google_client_id="test-google-client-id.apps.googleusercontent.com",
+            openrouter_api_key="test-openrouter-key",
+        )
+
+    async def test_raises_500_when_openrouter_key_missing(self) -> None:
+        settings_no_key = self.settings.model_copy(update={"openrouter_api_key": ""})
+        client = MagicMock()
+        with self.assertRaises(chat_service.OpenRouterProxyError) as ctx:
+            await chat_service.generate_chat_title(
+                client=client,
+                settings=settings_no_key,
+                model="openrouter/free",
+                user_message="hi",
+            )
+        self.assertEqual(ctx.exception.status_code, 500)
+
+    async def test_sends_compact_prompt_with_reasoning_disabled_and_sanitizes(self) -> None:
+        completion = MagicMock()
+        completion.choices = [
+            MagicMock(message=MagicMock(content='Title: "FastAPI Cookie Auth."'))
+        ]
+        create_mock = AsyncMock(return_value=completion)
+        client = MagicMock()
+        client.chat.completions.create = create_mock
+
+        title = await chat_service.generate_chat_title(
+            client=client,
+            settings=self.settings,
+            model="openrouter/free",
+            user_message="from typing import Annotated",
+            assistant_message="Uses HTTP-only cookies.",
+            attachment_names=["auth.py", "   "],
+        )
+
+        self.assertEqual(title, "FastAPI Cookie Auth")
+        kwargs = create_mock.call_args.kwargs
+        self.assertEqual(kwargs["model"], "openrouter/free")
+        self.assertEqual(kwargs["max_tokens"], 32)
+        self.assertEqual(kwargs["extra_body"], {"reasoning": {"enabled": False}})
+        user_content = kwargs["messages"][1]["content"]
+        self.assertIn("Attachments: auth.py", user_content)
+        self.assertIn("User: from typing import Annotated", user_content)
+        self.assertIn("Assistant: Uses HTTP-only cookies.", user_content)
+
+    async def test_returns_empty_string_when_choices_empty_or_content_none(self) -> None:
+        client = MagicMock()
+        empty_choices = MagicMock(choices=[])
+        none_content = MagicMock(choices=[MagicMock(message=MagicMock(content=None))])
+
+        for completion in (empty_choices, none_content):
+            client.chat.completions.create = AsyncMock(return_value=completion)
+            with self.subTest(choices=len(completion.choices)):
+                result = await chat_service.generate_chat_title(
+                    client=client,
+                    settings=self.settings,
+                    model="openrouter/free",
+                    user_message="hi",
+                )
+                self.assertEqual(result, "")
+
+    async def test_maps_api_status_error_nested_message(self) -> None:
+        request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        response = httpx.Response(429, request=request)
+        exc = openai.APIStatusError(
+            "outer error",
+            response=response,
+            body={"error": {"message": "Quota exceeded"}},
+        )
+        client = MagicMock()
+        client.chat.completions.create = AsyncMock(side_effect=exc)
+
+        with self.assertRaises(chat_service.OpenRouterProxyError) as ctx:
+            await chat_service.generate_chat_title(
+                client=client,
+                settings=self.settings,
+                model="openrouter/free",
+                user_message="hi",
+            )
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(ctx.exception.message, "Quota exceeded")
+
+    async def test_maps_connection_error_to_502(self) -> None:
+        request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        client = MagicMock()
+        client.chat.completions.create = AsyncMock(
+            side_effect=openai.APIConnectionError(message="network down", request=request)
+        )
+
+        with self.assertRaises(chat_service.OpenRouterProxyError) as ctx:
+            await chat_service.generate_chat_title(
+                client=client,
+                settings=self.settings,
+                model="openrouter/free",
+                user_message="hi",
+            )
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertEqual(ctx.exception.message, "network down")
+
+
+class TestChatTitleRoute(ChatRouteTestCase):
+    def test_requires_authentication(self) -> None:
+        self.client.cookies.clear()
+        response = self.client.post(
+            "/api/v1/chat/title",
+            json={"model": "openrouter/free", "user_message": "hello"},
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_rejects_unsupported_model_with_400(self) -> None:
+        self._auth_as(self.user_a)
+        response = self.client.post(
+            "/api/v1/chat/title",
+            json={"model": "unknown/model", "user_message": "hello"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": "Selected model is not supported."})
+
+    def test_rejects_empty_input_with_422(self) -> None:
+        self._auth_as(self.user_a)
+        response = self.client.post(
+            "/api/v1/chat/title",
+            json={"model": "openrouter/free", "user_message": "   "},
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_allows_attachment_names_only_input(self) -> None:
+        self._auth_as(self.user_a)
+        fake_client = AsyncMock()
+        with (
+            patch.object(
+                chat_service, "create_openrouter_client", return_value=fake_client
+            ),
+            patch.object(
+                chat_service,
+                "generate_chat_title",
+                new=AsyncMock(return_value="Quarterly Revenue Report"),
+            ),
+        ):
+            response = self.client.post(
+                "/api/v1/chat/title",
+                json={
+                    "model": "openrouter/free",
+                    "user_message": "",
+                    "attachment_names": ["q4-revenue.pdf"],
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"title": "Quarterly Revenue Report"})
+
+    def test_rejects_user_message_over_max_length_with_422(self) -> None:
+        self._auth_as(self.user_a)
+        response = self.client.post(
+            "/api/v1/chat/title",
+            json={
+                "model": "openrouter/free",
+                "user_message": "a" * (MAX_TITLE_INPUT_CHARS + 1),
+            },
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_returns_sanitized_title_and_closes_client(self) -> None:
+        self._auth_as(self.user_a)
+        fake_client = AsyncMock()
+        with (
+            patch.object(
+                chat_service, "create_openrouter_client", return_value=fake_client
+            ),
+            patch.object(
+                chat_service,
+                "generate_chat_title",
+                new=AsyncMock(return_value="FastAPI Auth Cookie Helpers"),
+            ),
+        ):
+            response = self.client.post(
+                "/api/v1/chat/title",
+                json={
+                    "model": "openrouter/free",
+                    "user_message": "from typing import Annotated",
+                    "assistant_message": "This sets HTTP-only auth cookies.",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"title": "FastAPI Auth Cookie Helpers"})
+        fake_client.close.assert_awaited_once()
+
+    def test_empty_model_title_returns_502(self) -> None:
+        self._auth_as(self.user_a)
+        fake_client = AsyncMock()
+        with (
+            patch.object(
+                chat_service, "create_openrouter_client", return_value=fake_client
+            ),
+            patch.object(
+                chat_service,
+                "generate_chat_title",
+                new=AsyncMock(return_value=""),
+            ),
+        ):
+            response = self.client.post(
+                "/api/v1/chat/title",
+                json={"model": "openrouter/free", "user_message": "hi"},
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json(), {"error": "Model returned an empty title."})
+        fake_client.close.assert_awaited_once()
+
+    def test_propagates_upstream_error_status(self) -> None:
+        self._auth_as(self.user_a)
+        fake_client = AsyncMock()
+        with (
+            patch.object(
+                chat_service, "create_openrouter_client", return_value=fake_client
+            ),
+            patch.object(
+                chat_service,
+                "generate_chat_title",
+                new=AsyncMock(
+                    side_effect=chat_service.OpenRouterProxyError("Rate limit", 429)
+                ),
+            ),
+        ):
+            response = self.client.post(
+                "/api/v1/chat/title",
+                json={"model": "openrouter/free", "user_message": "hi"},
+            )
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json(), {"error": "Rate limit"})
+        fake_client.close.assert_awaited_once()

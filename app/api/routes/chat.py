@@ -3,7 +3,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep
 from app.core.ai_models import ALLOWED_MODELS
-from app.schemas.chat import ChatCompletionRequest, PayloadTooLargeError
+from app.schemas.chat import (
+    ChatCompletionRequest,
+    ChatTitleRequest,
+    ChatTitleResponse,
+    PayloadTooLargeError,
+)
 from app.services import chat_service, context_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -60,3 +65,40 @@ async def create_chat_completion(
             "Content-Type": "application/x-ndjson; charset=utf-8",
         },
     )
+
+
+@router.post("/title", response_model=ChatTitleResponse)
+async def create_chat_title(
+    payload: ChatTitleRequest,
+    settings: SettingsDep,
+    current_user: CurrentUserDep,
+):
+    del current_user
+    if payload.model not in ALLOWED_MODELS:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Selected model is not supported."},
+        )
+
+    client = chat_service.create_openrouter_client(settings)
+    try:
+        title = await chat_service.generate_chat_title(
+            client=client,
+            settings=settings,
+            model=payload.model,
+            user_message=payload.user_message,
+            assistant_message=payload.assistant_message,
+            attachment_names=payload.attachment_names,
+        )
+    except chat_service.OpenRouterProxyError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"error": exc.message})
+    finally:
+        await client.close()
+
+    if not title:
+        return JSONResponse(
+            status_code=502,
+            content={"error": "Model returned an empty title."},
+        )
+
+    return ChatTitleResponse(title=title)

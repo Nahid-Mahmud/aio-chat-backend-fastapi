@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -7,7 +8,12 @@ from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletionChunk
 
 from app.core.config import Settings
-from app.schemas.chat import ChatCompletionRequest
+from app.schemas.chat import MAX_TITLE_OUTPUT_CHARS, ChatCompletionRequest
+
+TITLE_SYSTEM_PROMPT = (
+    "Generate a concise, meaningful chat title (3 to 6 words) summarizing the conversation topic. "
+    "Return ONLY the title text. No quotes, no trailing punctuation, no markdown, no prefixes like 'Title:'."
+)
 
 
 class OpenRouterProxyError(Exception):
@@ -94,6 +100,15 @@ def create_openrouter_client(settings: Settings) -> AsyncOpenAI:
     )
 
 
+def _raise_api_status_error(exc: openai.APIStatusError) -> None:
+    message = exc.message or f"OpenRouter request failed with status {exc.status_code}"
+    if isinstance(exc.body, dict):
+        nested = exc.body.get("error")
+        if isinstance(nested, dict) and isinstance(nested.get("message"), str):
+            message = nested["message"]
+    raise OpenRouterProxyError(message, status_code=exc.status_code) from exc
+
+
 async def open_openrouter_stream(
     client: AsyncOpenAI,
     settings: Settings,
@@ -115,12 +130,7 @@ async def open_openrouter_stream(
             extra_body={"reasoning": reasoning},
         )
     except openai.APIStatusError as exc:
-        message = exc.message or f"OpenRouter request failed with status {exc.status_code}"
-        if isinstance(exc.body, dict):
-            nested = exc.body.get("error")
-            if isinstance(nested, dict) and isinstance(nested.get("message"), str):
-                message = nested["message"]
-        raise OpenRouterProxyError(message, status_code=exc.status_code) from exc
+        _raise_api_status_error(exc)
     except openai.APIConnectionError as exc:
         raise OpenRouterProxyError(
             str(exc) or "Failed to reach OpenRouter.", status_code=502
@@ -138,3 +148,63 @@ async def iter_ndjson_stream(
     finally:
         await stream.close()
         await client.close()
+
+
+def sanitize_generated_title(raw: str, max_chars: int = MAX_TITLE_OUTPUT_CHARS) -> str:
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    cleaned = stripped.splitlines()[0]
+    cleaned = re.sub(r"^(title\s*:\s*)", "", cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.strip(" \"'`#*_-.")
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars].rsplit(" ", 1)[0] or cleaned[:max_chars]
+    return cleaned.strip()
+
+
+async def generate_chat_title(
+    client: AsyncOpenAI,
+    settings: Settings,
+    model: str,
+    user_message: str,
+    assistant_message: str = "",
+    attachment_names: list[str] | None = None,
+) -> str:
+    if not settings.openrouter_api_key:
+        raise OpenRouterProxyError(
+            "Server OpenRouter API key is not configured (OPENROUTER_API_KEY).",
+            status_code=500,
+        )
+
+    parts: list[str] = []
+    if attachment_names:
+        cleaned_names = [name.strip() for name in attachment_names if name.strip()]
+        if cleaned_names:
+            parts.append(f"Attachments: {', '.join(cleaned_names)}")
+    if user_message.strip():
+        parts.append(f"User: {user_message.strip()}")
+    if assistant_message.strip():
+        parts.append(f"Assistant: {assistant_message.strip()}")
+
+    try:
+        completion = await client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": TITLE_SYSTEM_PROMPT},
+                {"role": "user", "content": "\n\n".join(parts)},
+            ],
+            max_tokens=32,
+            temperature=0.3,
+            extra_body={"reasoning": {"enabled": False}},
+            timeout=15.0,
+        )
+    except openai.APIStatusError as exc:
+        _raise_api_status_error(exc)
+    except openai.APIConnectionError as exc:
+        raise OpenRouterProxyError(
+            str(exc) or "Failed to reach OpenRouter.", status_code=502
+        ) from exc
+
+    raw = (completion.choices[0].message.content or "") if completion.choices else ""
+    return sanitize_generated_title(raw)

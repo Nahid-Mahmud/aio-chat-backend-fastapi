@@ -126,6 +126,33 @@ class PayloadTooLargeError(ValueError):
     """Raised when total attachment payload exceeds the budget (HTTP 413)."""
 
 
+MAX_TITLE_INPUT_CHARS = 2_000
+MAX_TITLE_OUTPUT_CHARS = 60
+
+
+class ChatTitleRequest(BaseModel):
+    model: str
+    user_message: str = Field(max_length=MAX_TITLE_INPUT_CHARS)
+    assistant_message: str = Field(default="", max_length=MAX_TITLE_INPUT_CHARS)
+    attachment_names: list[str] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def validate_has_input(self) -> "ChatTitleRequest":
+        if (
+            not self.user_message.strip()
+            and not self.assistant_message.strip()
+            and not any(name.strip() for name in self.attachment_names)
+        ):
+            raise ValueError(
+                "Provide message text or attachment names to generate a title."
+            )
+        return self
+
+
+class ChatTitleResponse(BaseModel):
+    title: str
+
+
 class ChatCompletionRequest(BaseModel):
     model: str
     messages: list[ChatMessage] = Field(min_length=1)

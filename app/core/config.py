@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 30
     google_client_id: str
 
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_site_url: str = "http://localhost:3000"
+    openrouter_app_title: str = "Personal Chatbot"
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> list[str]:

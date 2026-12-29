@@ -67,7 +67,7 @@ Target (backend-owned AI proxy in aio-chat-backend-fastapi):
 | 5. Chat service | ✅ Done | Implemented in [`app/services/chat_service.py`](../app/services/chat_service.py). |
 | 6. Chat route + router wiring | ✅ Done | Implemented in [`app/api/routes/chat.py`](../app/api/routes/chat.py) and registered in [`app/api/router.py`](../app/api/router.py). |
 | 7. Verification tests | ✅ Written | [`tests/test_chat.py`](../tests/test_chat.py) implemented (run `uv run pytest tests/test_chat.py`). |
-| 8. Frontend cutover | 🟡 In progress | `callOpenRouter.ts` & `useChatSession.ts` updated to call `${NEXT_PUBLIC_BACKEND_URL}/chat` with `credentials: "include"` and `context_id`. Verify in browser, then delete `src/app/api/chat/route.ts` and frontend `OPENROUTER_API_KEY`. |
+| 8. Frontend cutover | ✅ Done | Wired via RTK Query (`src/redux/features/chat/chat.api.ts`), `callOpenRouter.ts`, and `useChatSession.ts` (`${NEXT_PUBLIC_BACKEND_URL}/chat`, `credentials: "include"`, `context_id`). Old `src/app/api/chat/route.ts` and frontend `OPENROUTER_API_KEY` removed. |
 
 ---
 
@@ -733,6 +733,7 @@ When the backend route passes all checks above:
    - Switch `fetch("/api/chat", ...)` to `fetch(\`${process.env.NEXT_PUBLIC_BACKEND_URL}/chat\`, { ..., credentials: "include" })` (trimming trailing slashes).
    - Keep native `fetch` here (Axios in browsers does not expose a true `ReadableStream` reader easily).
    - Optionally retry once on `401` via `axiosInstance.post("/auth/refresh")` to match Axios interceptor behavior.
+   - Wrap `callOpenRouter` in `src/redux/features/chat/chat.api.ts` using RTK Query `queryFn` (`useSendChatMessageMutation`) so `useChatSession.ts` uses standard Redux Toolkit Query lifecycle/abort handling while keeping native `fetch` streaming.
    - Optionally pass `context_id` in the body and remove `systemContext` from `buildApiMessages`.
 2. Confirm `CORS_ORIGINS` in backend `.env` includes the frontend origin (e.g., `http://localhost:3000`). Browser requests must use `credentials: "include"`, and CORS must allow that explicit origin with credentials. The current auth cookies are `Secure` and `SameSite=Lax`; use HTTPS in deployment and keep frontend/backend same-site (or put them behind a same-origin proxy). Cross-site deployments need a deliberate cookie and CSRF design; changing CORS alone is not enough.
 3. Keep `NEXT_PUBLIC_BACKEND_URL=http://localhost:8000/api/v1` in frontend `.env.local` / `.env.example` (matching `axios.ts` and `context.api.ts`). Do **not** append `/api/v1` a second time in the fetch path.

@@ -111,13 +111,15 @@ Before writing backend code, here is the exact contract the frontend currently u
 
 | Limit | Value | Status code |
 | :--- | :--- | :--- |
-| Max text length (string or text part) | `100_000` chars | `400` |
-| Max single image data URL | `1_500_000` chars | `400` |
-| Max single PDF data URL | `2_850_000` chars | `400` |
-| Max PDF filename length | `255` chars (non-empty) | `400` |
-| Max images per message / per request | `4` / `8` | `400` |
-| Max PDFs per message / per request | `1` / `1` | `400` |
+| Max text length (string or text part) | `100_000` chars | `400` in the current Next.js proxy; `422` with the proposed Pydantic schemas |
+| Max single image data URL | `1_500_000` chars | `400` in the current Next.js proxy; `422` with the proposed Pydantic schemas |
+| Max single PDF data URL | `2_850_000` chars | `400` in the current Next.js proxy; `422` with the proposed Pydantic schemas |
+| Max PDF filename length | `255` chars (non-empty after trimming) | `400` in the current Next.js proxy; `422` with the proposed Pydantic schemas |
+| Max images per message / per request | `4` / `8` | `400` in the current Next.js proxy; `400` with the proposed route budget checks |
+| Max PDFs per message / per request | `1` / `1` | `400` in the current Next.js proxy; `400` with the proposed route budget checks |
 | Max total attachment chars per request | `5_000_000` chars | `413` |
+
+The proposed FastAPI implementation preserves the frontend's `400` status for model and attachment-count errors, and `413` for the total attachment budget. Pydantic validation errors (for example, invalid roles or malformed content parts) use FastAPI's default `422`; this is a deliberate status-code difference unless you add a custom validation exception handler.
 
 ### Response stream format (`application/x-ndjson`)
 
@@ -133,7 +135,7 @@ Each line is one JSON object followed by `\n`:
 
 ### Error body shape
 
-`callOpenRouter.ts` reads `data?.error`. Proxy/validation errors in Step 6 return `{"error": "..."}` so the frontend works unchanged.
+`callOpenRouter.ts` reads `data?.error`. The route's explicit model and attachment-budget errors return `{"error": "..."}`. FastAPI's default Pydantic validation response uses `{"detail": [...]}`; the frontend falls back to a status-based message when `error` is absent.
 
 ---
 
@@ -167,13 +169,13 @@ Why:
 In [`app/core/config.py`](../app/core/config.py), append these fields inside `Settings` (below `google_client_id`):
 
 ```python
-    openrouter_api_key: str
+    openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_site_url: str = "http://localhost:3000"
     openrouter_app_title: str = "Personal Chatbot"
 ```
 
-Why: making `openrouter_api_key: str` required (no default) matches `jwt_secret_key` and `google_client_id` — the app refuses to start if the key is missing. If you want local startup without a key, use `openrouter_api_key: str = ""` instead (Step 5.3 still returns `500` when it is empty).
+Why: the empty-string default lets the backend start without an OpenRouter key, while the chat endpoint returns a clear `500` if a request is made before the key is configured. This keeps unrelated backend routes usable during local setup.
 
 ### 2.2 Add matching variables to `.env`, `.env.example`, and `docker-compose.yml`
 
@@ -255,7 +257,6 @@ from pydantic import (
 )
 
 from app.core.ai_models import (
-    ALLOWED_MODELS,
     ALLOWED_REASONING_EFFORTS,
     MAX_FILENAME_CHARS,
     MAX_IMAGE_DATA_URL_CHARS,
@@ -285,7 +286,7 @@ class ImageUrlObject(BaseModel):
     def validate_data_url(cls, value: str) -> str:
         if not DATA_IMAGE_URL_RE.match(value):
             raise ValueError(
-                "Image URL must be a valid base64 image data URL (PNG, JPEG, WebP, or GIF)."
+                "Image URL must match the supported base64 data URL syntax (PNG, JPEG, WebP, or GIF)."
             )
         return value
 
@@ -305,13 +306,15 @@ class FileObject(BaseModel):
         stripped = value.strip()
         if not stripped:
             raise ValueError("PDF filename must be a non-empty string.")
+        if len(stripped) > MAX_FILENAME_CHARS:
+            raise ValueError(f"PDF filename must be at most {MAX_FILENAME_CHARS} characters.")
         return stripped
 
     @field_validator("file_data")
     @classmethod
     def validate_pdf_data_url(cls, value: str) -> str:
         if not DATA_PDF_URL_RE.match(value):
-            raise ValueError("PDF file_data must be a valid base64 PDF data URL.")
+            raise ValueError("PDF file_data must match the base64 PDF data URL syntax.")
         return value
 
 
@@ -326,7 +329,7 @@ ChatContentPart = Annotated[  # Annotated (from typing)
 ]
 ```
 
-Why: `Field(discriminator="type")` is Pydantic's equivalent of TypeScript's discriminated union (`ChatApiContentPart` in `src/types/chat.ts`). Invalid types or malformed base64 data URLs are rejected before touching OpenRouter.
+Why: `Field(discriminator="type")` is Pydantic's equivalent of TypeScript's discriminated union (`ChatApiContentPart` in `src/types/chat.ts`). Invalid types and data URLs that fail the same prefix/allowed-character regex used by the frontend are rejected before touching OpenRouter. This regex does not decode the payload or prove that its base64 padding is valid.
 
 ### 4.2 Append `ReasoningConfig` and `ChatMessage`
 
@@ -384,13 +387,6 @@ class ChatCompletionRequest(BaseModel):  # BaseModel (from pydantic)
     reasoning: ReasoningConfig | None = None
     context_id: uuid.UUID | None = None  # optional: load ChatContext server-side
 
-    @field_validator("model")  # field_validator (from pydantic)
-    @classmethod
-    def validate_model(cls, value: str) -> str:
-        if value not in ALLOWED_MODELS:
-            raise ValueError("Selected model is not supported.")
-        return value
-
     def check_attachment_budgets(self) -> None:
         total_images = 0
         total_pdfs = 0
@@ -428,7 +424,7 @@ class ChatCompletionRequest(BaseModel):  # BaseModel (from pydantic)
                     raise PayloadTooLargeError("Total attachment payload exceeds limit.")
 ```
 
-Why: FastAPI turns Pydantic `ValidationError` into HTTP `422`. Keeping `check_attachment_budgets()` as a separate call lets the route return **`413`** for total size violations (which the frontend maps to a friendly attachment-too-large message in `getFriendlyErrorMessage.ts`) and **`400`** for count violations.
+Why: FastAPI turns Pydantic `ValidationError` into HTTP `422`. Keeping `check_attachment_budgets()` as a separate call lets the route return **`413`** for total size violations (which the frontend maps to a friendly attachment-too-large message in `getFriendlyErrorMessage.ts`) and **`400`** for count violations. Other schema errors, including invalid roles and malformed data URLs, remain `422` unless you add a custom exception handler.
 
 **▶ Checkpoint:** `uv run python -c "from app.schemas.chat import ChatCompletionRequest; r = ChatCompletionRequest(model='openrouter/free', messages=[{'role':'user','content':'hi'}]); r.check_attachment_budgets(); print(r.model, len(r.messages))"` → `openrouter/free 1`
 
@@ -602,7 +598,7 @@ async def iter_ndjson_stream(
 ```
 
 Why:
-- `open_openrouter_stream` runs **before** FastAPI returns `StreamingResponse`. If OpenRouter returns `429`, `404`, `401`, or `5xx`, `openai.APIStatusError` is caught and the browser gets that exact status code + JSON error instead of a broken `200 OK` stream.
+- `open_openrouter_stream` runs **before** FastAPI returns `StreamingResponse`. If OpenRouter returns `429`, `404`, `401`, or `5xx` while opening the stream, `openai.APIStatusError` is caught and the browser gets that status code + JSON error instead of a broken `200 OK` stream. Errors after the response stream has started cannot change its HTTP status; the client will observe a truncated/failed stream.
 - `extra_body={"reasoning": reasoning}` passes OpenRouter's `reasoning` config cleanly through the OpenAI SDK.
 - The `finally` block guarantees both the stream and the `AsyncOpenAI` client close even when the user clicks **Stop** (`AbortController.abort()`).
 
@@ -619,6 +615,7 @@ from fastapi import APIRouter  # APIRouter (from fastapi)
 from fastapi.responses import JSONResponse, StreamingResponse  # streaming + error JSON responses
 
 from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep  # existing auth/db/settings deps
+from app.core.ai_models import ALLOWED_MODELS
 from app.schemas.chat import ChatCompletionRequest, PayloadTooLargeError  # schemas from Step 4
 from app.services import chat_service, context_service  # chat_service (Step 5) + existing context_service
 
@@ -632,6 +629,13 @@ async def create_chat_completion(
     settings: SettingsDep,  # SettingsDep (from app.api.dependencies)
     current_user: CurrentUserDep,  # CurrentUserDep (from app.api.dependencies)
 ):
+    # The schema validates model as a string; this allowlist check returns 400 to match the frontend.
+    if payload.model not in ALLOWED_MODELS:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Selected model is not supported."}
+        )
+
     try:
         payload.check_attachment_budgets()
     except PayloadTooLargeError as exc:  # PayloadTooLargeError (from app.schemas.chat)
@@ -667,6 +671,7 @@ async def create_chat_completion(
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
+            "Content-Type": "application/x-ndjson; charset=utf-8",
         },
     )
 ```
@@ -696,13 +701,13 @@ api_router.include_router(chat.router)  # add this line
 
 No change needed in [`app/main.py`](../app/main.py) (it already mounts `api_router` under `settings.api_v1_prefix`, so the final URL is `POST /api/v1/chat`).
 
-**▶ Checkpoint (route visible + auth enforced):**
+**▶ Checkpoint (route visible + auth enforced):** The unauthenticated request below is local and does not contact OpenRouter. The authenticated request that follows will call the live OpenRouter API and may use provider resources.
 ```bash
 curl -i -X POST http://127.0.0.1:8000/api/v1/chat \
   -H "Content-Type: application/json" \
   -d '{"model":"openrouter/free","messages":[{"role":"user","content":"hi"}]}'
 ```
-Expect: `401 Unauthorized` (`{"detail":"Could not validate credentials"}`). With a valid `access_token` cookie (`-b cookies.txt`), expect `200 OK` with `content-type: application/x-ndjson` and streaming JSON lines.
+Expect: `401 Unauthorized` (`{"detail":"Could not validate credentials"}`). With a valid `access_token` cookie (`-b cookies.txt`), expect `200 OK` with `content-type: application/x-ndjson` and streaming JSON lines, assuming the OpenRouter key is configured and the upstream accepts the request.
 
 ---
 
@@ -711,7 +716,7 @@ Expect: `401 Unauthorized` (`{"detail":"Could not validate credentials"}`). With
 Test everything **without** spending real OpenRouter credits:
 
 - **`chunk_to_ndjson_lines` unit tests**: `content` delta, `reasoning` string, `reasoning_content`, `reasoning_details` (`text` and `summary`) via `model_extra`, empty `choices`.
-- **Schema validation tests**: unsupported model, invalid role, multipart content on `assistant` message, >4 images per message, >8 total images, >1 PDF, and `PayloadTooLargeError` (HTTP `413`) when total attachment chars > `5_000_000`.
+- **Schema validation tests**: unsupported model (HTTP `400` from the route's explicit `ALLOWED_MODELS` check — Pydantic would give `422`), invalid role (HTTP `422` from Pydantic), multipart content on `assistant` message, >4 images per message, >8 total images, >1 PDF, and `PayloadTooLargeError` (HTTP `413`) when total attachment chars > `5_000_000`.
 - **Auth test**: `POST /api/v1/chat` without `access_token` cookie returns `401`.
 - **Streaming happy path**: monkeypatch `chat_service.open_openrouter_stream` to return a fake async iterator of `ChatCompletionChunk`s (with a no-op `close()`); assert `200`, `content-type: application/x-ndjson`, and exact NDJSON output lines.
 - **Upstream error propagation**: monkeypatch `open_openrouter_stream` to raise `OpenRouterProxyError("Rate limit", status_code=429)`; assert route returns `429` with `{"error": "Rate limit"}`.
@@ -725,12 +730,13 @@ Test everything **without** spending real OpenRouter credits:
 When the backend route passes all checks above:
 
 1. In `personal-ai-chatbot/src/utils/callOpenRouter.ts`:
-   - Switch `fetch("/api/chat", ...)` to `fetch(\`${process.env.NEXT_PUBLIC_BACKEND_URL}/chat\`, { ..., credentials: "include" })`.
+   - Switch `fetch("/api/chat", ...)` to `fetch(\`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/v1/chat\`, { ..., credentials: "include" })`.
    - Keep native `fetch` here (Axios in browsers does not expose a true `ReadableStream` reader easily).
    - Optionally pass `context_id` in the body and remove `systemContext` from `buildApiMessages`.
-2. Confirm `CORS_ORIGINS` in backend `.env` includes the frontend origin (e.g., `http://localhost:3000`).
-3. Verify streaming, reasoning, image/PDF attachments, and Stop button end-to-end in the browser.
-4. Remove `src/app/api/chat/route.ts` and `OPENROUTER_API_KEY` from frontend `.env.local` / `.env.example`.
+2. Confirm `CORS_ORIGINS` in backend `.env` includes the frontend origin (e.g., `http://localhost:3000`). Browser requests must use `credentials: "include"`, and CORS must allow that explicit origin with credentials. The current auth cookies are `Secure` and `SameSite=Lax`; use HTTPS in deployment and keep frontend/backend same-site (or put them behind a same-origin proxy). Cross-site deployments need a deliberate cookie and CSRF design; changing CORS alone is not enough.
+3. Set `NEXT_PUBLIC_BACKEND_URL=http://localhost:8000` in frontend `.env.local` / `.env.example`. The fetch path above already adds `/api/v1/chat`; including `/api/v1` in the environment variable would duplicate the prefix.
+4. Verify streaming, reasoning, image/PDF attachments, and Stop button end-to-end in the browser.
+5. Remove `src/app/api/chat/route.ts` and `OPENROUTER_API_KEY` from frontend `.env.local` / `.env.example`.
 
 **▶ Checkpoint:** Send a message with a saved context and an image in the UI; confirm Network tab shows `POST http://localhost:8000/api/v1/chat` returning `200` with `application/x-ndjson`.
 
@@ -740,7 +746,7 @@ When the backend route passes all checks above:
 
 1. **Using Responses API instead of Chat Completions API:** OpenRouter uses `/chat/completions`, so stick with `client.chat.completions.create(..., stream=True)`.
 2. **Short timeout for reasoning models:** Keep `timeout=120.0` in `create_openrouter_client()` so models that pause before the first token don't time out.
-3. **Returning `StreamingResponse` before checking upstream errors:** Once streaming starts, HTTP status is locked at `200`. Always await `open_openrouter_stream` first so `APIStatusError` returns the real status code (`429`, `404`, `401`, `5xx`).
+3. **Returning `StreamingResponse` before checking upstream errors:** Once streaming starts, HTTP status is locked at `200`. Await `open_openrouter_stream` first so errors returned while opening the upstream request can use their status code (`429`, `404`, `401`, `5xx`). Errors during iteration happen after headers are sent and cannot be converted into a JSON error response with a new status.
 4. **Leaking connections on Stop/abort:** Close both `stream` and `client` in `iter_ndjson_stream`'s `finally` block and `await client.close()` in the route's `except` block.
 5. **Proxy buffering:** Keep `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no` so chunks stream immediately.
 6. **Missing `credentials: "include"` on frontend `fetch`:** Without it, the browser won't send the `HttpOnly` `access_token` cookie and every call returns `401`.

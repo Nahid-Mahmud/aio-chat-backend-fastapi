@@ -100,12 +100,18 @@ def create_openrouter_client(settings: Settings) -> AsyncOpenAI:
     )
 
 
-def _raise_api_status_error(exc: openai.APIStatusError) -> None:
-    message = exc.message or f"OpenRouter request failed with status {exc.status_code}"
+def _extract_api_error_message(exc: openai.APIError, fallback: str) -> str:
     if isinstance(exc.body, dict):
         nested = exc.body.get("error")
         if isinstance(nested, dict) and isinstance(nested.get("message"), str):
-            message = nested["message"]
+            return nested["message"]
+    return exc.message or fallback
+
+
+def _raise_api_status_error(exc: openai.APIStatusError) -> None:
+    message = _extract_api_error_message(
+        exc, f"OpenRouter request failed with status {exc.status_code}"
+    )
     raise OpenRouterProxyError(message, status_code=exc.status_code) from exc
 
 
@@ -145,6 +151,19 @@ async def iter_ndjson_stream(
         async for chunk in stream:
             for line in chunk_to_ndjson_lines(chunk):
                 yield line
+    except openai.APIStatusError as exc:
+        message = _extract_api_error_message(
+            exc, f"OpenRouter request failed with status {exc.status_code}"
+        )
+        yield json.dumps(
+            {"type": "error", "error": message, "status": exc.status_code}
+        ) + "\n"
+    except openai.APITimeoutError as exc:
+        message = _extract_api_error_message(exc, "OpenRouter request timed out.")
+        yield json.dumps({"type": "error", "error": message, "status": 504}) + "\n"
+    except (openai.APIConnectionError, openai.APIError) as exc:
+        message = _extract_api_error_message(exc, "OpenRouter stream failed.")
+        yield json.dumps({"type": "error", "error": message, "status": 502}) + "\n"
     finally:
         await stream.close()
         await client.close()

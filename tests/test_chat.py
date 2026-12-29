@@ -42,8 +42,13 @@ def _make_chunk(
 
 
 class _FakeAsyncStream:
-    def __init__(self, chunks: list[ChatCompletionChunk]) -> None:
+    def __init__(
+        self,
+        chunks: list[ChatCompletionChunk],
+        error: Exception | None = None,
+    ) -> None:
         self._chunks = list(chunks)
+        self._error = error
         self.closed = False
 
     def __aiter__(self) -> "_FakeAsyncStream":
@@ -54,6 +59,10 @@ class _FakeAsyncStream:
         try:
             return next(self._iter)
         except StopIteration as exc:
+            if self._error is not None:
+                error = self._error
+                self._error = None
+                raise error from exc
             raise StopAsyncIteration from exc
 
     async def close(self) -> None:
@@ -281,6 +290,53 @@ class TestChatRoute(ChatRouteTestCase):
                 {"type": "reasoning", "text": "thinking..."},
                 {"type": "content", "text": "hello "},
                 {"type": "content", "text": "world"},
+            ],
+        )
+        self.assertTrue(fake_stream.closed)
+        fake_client.close.assert_awaited_once()
+
+    def test_emits_ndjson_error_when_stream_aborts_mid_response(self) -> None:
+        self._auth_as(self.user_a)
+        request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        fake_stream = _FakeAsyncStream(
+            [_make_chunk(content="partial")],
+            error=openai.APIError(
+                "The operation was aborted",
+                request=request,
+                body={"error": {"message": "The operation was aborted"}},
+            ),
+        )
+        fake_client = AsyncMock()
+
+        with (
+            patch.object(
+                chat_service, "create_openrouter_client", return_value=fake_client
+            ),
+            patch.object(
+                chat_service,
+                "open_openrouter_stream",
+                new=AsyncMock(return_value=fake_stream),
+            ),
+        ):
+            response = self.client.post(
+                "/api/v1/chat",
+                json={
+                    "model": "openrouter/free",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        lines = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(
+            lines,
+            [
+                {"type": "content", "text": "partial"},
+                {
+                    "type": "error",
+                    "error": "The operation was aborted",
+                    "status": 502,
+                },
             ],
         )
         self.assertTrue(fake_stream.closed)

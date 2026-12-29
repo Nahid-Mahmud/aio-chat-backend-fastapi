@@ -60,14 +60,14 @@ Target (backend-owned AI proxy in aio-chat-backend-fastapi):
 | Existing: Auth (`CurrentUserDep`) | ✅ Ready | Cookie-based JWT auth in [`app/api/dependencies.py`](../app/api/dependencies.py). |
 | Existing: Contexts CRUD | ✅ Ready | `/api/v1/contexts` + `context_service.get_context` in [`app/services/context_service.py`](../app/services/context_service.py). |
 | Existing: CORS with credentials | ✅ Ready | `CORSMiddleware` in [`app/main.py`](../app/main.py) allows `settings.cors_origins` with `allow_credentials=True`. |
-| 1. `openai` package | ❌ Todo | Not yet in [`pyproject.toml`](../pyproject.toml) (pulls in `httpx` automatically). |
-| 2. OpenRouter settings + `.env` | ❌ Todo | Not yet in [`app/core/config.py`](../app/core/config.py), [`.env.example`](../.env.example), or [`docker-compose.yml`](../docker-compose.yml). |
-| 3. Model allowlist & limits | ❌ Todo | No `app/core/ai_models.py` yet. |
-| 4. Pydantic schemas | ❌ Todo | No `app/schemas/chat.py` yet. |
-| 5. Chat service | ❌ Todo | No `app/services/chat_service.py` yet. |
-| 6. Chat route + router wiring | ❌ Todo | No `app/api/routes/chat.py`; [`app/api/router.py`](../app/api/router.py) includes `health`, `auth`, `contexts`. |
-| 7. Verification tests | ❌ Todo | No `tests/test_chat.py` yet. |
-| 8. Frontend cutover | ❌ Todo | `personal-ai-chatbot/src/utils/callOpenRouter.ts` still calls `/api/chat`. |
+| 1. `openai` package | ✅ Done | Added to [`pyproject.toml`](../pyproject.toml) and `uv.lock` (run `uv sync` locally if `.venv` is out of date). |
+| 2. OpenRouter settings + `.env` | ✅ Done | Present in [`app/core/config.py`](../app/core/config.py), `.env`, [`.env.example`](../.env.example), and [`docker-compose.yml`](../docker-compose.yml). |
+| 3. Model allowlist & limits | ✅ Done | Implemented in [`app/core/ai_models.py`](../app/core/ai_models.py). |
+| 4. Pydantic schemas | ✅ Done | Implemented in [`app/schemas/chat.py`](../app/schemas/chat.py). |
+| 5. Chat service | ✅ Done | Implemented in [`app/services/chat_service.py`](../app/services/chat_service.py). |
+| 6. Chat route + router wiring | ✅ Done | Implemented in [`app/api/routes/chat.py`](../app/api/routes/chat.py) and registered in [`app/api/router.py`](../app/api/router.py). |
+| 7. Verification tests | ✅ Written | [`tests/test_chat.py`](../tests/test_chat.py) implemented (run `uv run pytest tests/test_chat.py`). |
+| 8. Frontend cutover | 🟡 In progress | `callOpenRouter.ts` & `useChatSession.ts` updated to call `${NEXT_PUBLIC_BACKEND_URL}/chat` with `credentials: "include"` and `context_id`. Verify in browser, then delete `src/app/api/chat/route.ts` and frontend `OPENROUTER_API_KEY`. |
 
 ---
 
@@ -730,11 +730,12 @@ Test everything **without** spending real OpenRouter credits:
 When the backend route passes all checks above:
 
 1. In `personal-ai-chatbot/src/utils/callOpenRouter.ts`:
-   - Switch `fetch("/api/chat", ...)` to `fetch(\`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/v1/chat\`, { ..., credentials: "include" })`.
+   - Switch `fetch("/api/chat", ...)` to `fetch(\`${process.env.NEXT_PUBLIC_BACKEND_URL}/chat\`, { ..., credentials: "include" })` (trimming trailing slashes).
    - Keep native `fetch` here (Axios in browsers does not expose a true `ReadableStream` reader easily).
+   - Optionally retry once on `401` via `axiosInstance.post("/auth/refresh")` to match Axios interceptor behavior.
    - Optionally pass `context_id` in the body and remove `systemContext` from `buildApiMessages`.
 2. Confirm `CORS_ORIGINS` in backend `.env` includes the frontend origin (e.g., `http://localhost:3000`). Browser requests must use `credentials: "include"`, and CORS must allow that explicit origin with credentials. The current auth cookies are `Secure` and `SameSite=Lax`; use HTTPS in deployment and keep frontend/backend same-site (or put them behind a same-origin proxy). Cross-site deployments need a deliberate cookie and CSRF design; changing CORS alone is not enough.
-3. Set `NEXT_PUBLIC_BACKEND_URL=http://localhost:8000` in frontend `.env.local` / `.env.example`. The fetch path above already adds `/api/v1/chat`; including `/api/v1` in the environment variable would duplicate the prefix.
+3. Keep `NEXT_PUBLIC_BACKEND_URL=http://localhost:8000/api/v1` in frontend `.env.local` / `.env.example` (matching `axios.ts` and `context.api.ts`). Do **not** append `/api/v1` a second time in the fetch path.
 4. Verify streaming, reasoning, image/PDF attachments, and Stop button end-to-end in the browser.
 5. Remove `src/app/api/chat/route.ts` and `OPENROUTER_API_KEY` from frontend `.env.local` / `.env.example`.
 

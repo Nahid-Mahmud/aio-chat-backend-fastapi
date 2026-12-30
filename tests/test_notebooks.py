@@ -1,8 +1,11 @@
+import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import requests
 from pydantic import ValidationError
 from youtube_transcript_api import (
@@ -12,11 +15,11 @@ from youtube_transcript_api import (
     YouTubeTranscriptApi,
 )
 
-from app.core.ai_models import MAX_SOURCES_PER_QUESTION
+from app.core.ai_models import EMBEDDING_DIMENSIONS, MAX_SOURCES_PER_QUESTION
 from app.models.auth import User
 from app.models.notebook import Notebook
 from app.schemas.notebook import NotebookChatRequest, NotebookCreate, SourceCreate
-from app.services import youtube_service
+from app.services import embedding_service, youtube_service
 from app.services.chunking_service import chunk_transcript
 from app.services.youtube_service import (
     Snippet,
@@ -343,6 +346,40 @@ class TestChunkTranscript(unittest.TestCase):
     def test_transcript_without_words_has_no_chunks(self) -> None:
         self.assertEqual(chunk_transcript([]), [])
         self.assertEqual(chunk_transcript([Snippet(" ", 0.0, 1.0)]), [])
+
+
+class TestEmbeddingService(unittest.TestCase):
+    def setUp(self) -> None:
+        embedding_service._load_model.cache_clear()
+        self.addCleanup(embedding_service._load_model.cache_clear)
+
+    def test_model_of_the_wrong_size_is_reported_clearly(self) -> None:
+        model = MagicMock()
+        model.passage_embed.return_value = iter([np.zeros(768)])
+        model.query_embed.return_value = iter([np.zeros(768)])
+        with patch.object(embedding_service, "TextEmbedding", return_value=model):
+            for embed in (
+                lambda: embedding_service.embed_passages(["text"]),
+                lambda: embedding_service.embed_query("text"),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, f"768 numbers.*expects {EMBEDDING_DIMENSIONS}"
+                ):
+                    embed()
+
+    def test_simultaneous_first_requests_load_the_model_once(self) -> None:
+        def slow_load(**_kwargs: object) -> MagicMock:
+            time.sleep(0.05)
+            return MagicMock()
+
+        with patch.object(
+            embedding_service, "TextEmbedding", side_effect=slow_load
+        ) as load, ThreadPoolExecutor(4) as pool:
+            models = list(
+                pool.map(lambda _: embedding_service.get_embedding_model(), range(4))
+            )
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual(len({id(model) for model in models}), 1)
 
 
 if __name__ == "__main__":

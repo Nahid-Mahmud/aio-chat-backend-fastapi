@@ -1,9 +1,12 @@
+import asyncio
+import json
 import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import requests
@@ -19,6 +22,7 @@ from youtube_transcript_api import (
 
 from app.core.ai_models import (
     EMBEDDING_DIMENSIONS,
+    MAX_HISTORY_MESSAGES,
     MAX_SOURCES_PER_NOTEBOOK,
     MAX_SOURCES_PER_QUESTION,
     STALE_INGESTION_MINUTES,
@@ -34,10 +38,12 @@ from app.schemas.notebook import (
 from app.services import (
     embedding_service,
     ingestion_service,
+    notebook_chat_service,
     retrieval_service,
     youtube_service,
 )
 from app.services.chunking_service import chunk_transcript
+from app.services.retrieval_service import RetrievedChunk
 from app.services.youtube_service import (
     Snippet,
     Transcript,
@@ -719,6 +725,121 @@ class TestRetrieval(unittest.TestCase):
             self.assertIs(retrieve(), search.return_value)
             embed.assert_called_once_with("What is a neuron?")
             search.assert_called_once_with(db, [self.ready.id], vector)
+
+
+class FakeStream:
+    """Stands in for the OpenRouter stream: yields text, then optionally fails."""
+
+    def __init__(self, *texts: str, error: Exception | None = None) -> None:
+        self.texts = texts
+        self.error = error
+        self.close = AsyncMock()
+
+    async def __aiter__(self):
+        for text in self.texts:
+            delta = SimpleNamespace(content=text, model_extra=None)
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+        if self.error:
+            raise self.error
+
+
+class TestNotebookAnswer(unittest.TestCase):
+    def setUp(self) -> None:
+        self.chunks = [
+            RetrievedChunk(uuid.uuid4(), VIDEO_ID, "Networks", "Neurons hold numbers.", 162.7),
+            RetrievedChunk(uuid.uuid4(), "IHZwWFHWa-w", "Descent", "Go downhill.", 3725.0),
+        ]
+        self.question = NotebookChatMessage(role="user", content="What is a neuron?")
+
+    def test_timestamps_read_like_youtube(self) -> None:
+        for seconds, expected in (
+            (0, "0:00"),
+            (59.9, "0:59"),
+            (162.7, "2:42"),
+            (3600, "1:00:00"),
+            (3725, "1:02:05"),
+        ):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(
+                    notebook_chat_service.format_timestamp(seconds), expected
+                )
+
+    def test_each_citation_number_points_to_the_same_excerpt(self) -> None:
+        system = notebook_chat_service.build_messages(self.chunks, [self.question])[0]
+        self.assertEqual(system["role"], "system")
+        self.assertIn("[1] Networks at 2:42\nNeurons hold numbers.", system["content"])
+        self.assertIn("[2] Descent at 1:02:05\nGo downhill.", system["content"])
+
+        citations = notebook_chat_service.build_citations(self.chunks)
+        self.assertEqual(
+            [(c["number"], c["title"], c["url"]) for c in citations],
+            [
+                (1, "Networks", f"https://www.youtube.com/watch?v={VIDEO_ID}&t=162s"),
+                (2, "Descent", "https://www.youtube.com/watch?v=IHZwWFHWa-w&t=3725s"),
+            ],
+        )
+        json.dumps(citations)
+
+    def test_long_conversations_keep_only_the_newest_messages(self) -> None:
+        history = [
+            NotebookChatMessage(role="user", content=f"Question {i}")
+            for i in range(MAX_HISTORY_MESSAGES + 5)
+        ]
+        messages = notebook_chat_service.build_messages(self.chunks, history)
+        self.assertEqual(len(messages), MAX_HISTORY_MESSAGES + 1)
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[1]["content"], "Question 5")
+        self.assertEqual(messages[-1]["content"], history[-1].content)
+
+    def test_database_is_released_before_the_answer_streams(self) -> None:
+        payload = NotebookChatRequest(
+            model="m", source_ids=[uuid.uuid4()], messages=[self.question]
+        )
+        for found in (True, False):
+            with self.subTest(notebook_found=found):
+                user = User(id=uuid.uuid4())
+                db = MagicMock()
+                db.get.return_value = Notebook(user_id=user.id) if found else None
+                with patch.object(
+                    retrieval_service, "retrieve", return_value=self.chunks
+                ):
+                    try:
+                        notebook_chat_service.prepare_answer(
+                            db, user, uuid.uuid4(), payload
+                        )
+                    except HTTPException as error:
+                        self.assertFalse(found)
+                        self.assertEqual(error.status_code, 404)
+                db.close.assert_called_once_with()
+
+    def test_stream_sends_the_sources_then_the_answer(self) -> None:
+        async def read() -> list[dict]:
+            stream = FakeStream("Hello ", "[1]")
+            answer = notebook_chat_service.iter_answer(
+                AsyncMock(), stream, [{"number": 1}]
+            )
+            return [json.loads(line) async for line in answer]
+
+        self.assertEqual(
+            asyncio.run(read()),
+            [
+                {"type": "sources", "sources": [{"number": 1}]},
+                {"type": "content", "text": "Hello "},
+                {"type": "content", "text": "[1]"},
+            ],
+        )
+
+    def test_connections_close_when_the_user_leaves_early(self) -> None:
+        async def leave_after_first_line() -> tuple[AsyncMock, FakeStream]:
+            client, stream = AsyncMock(), FakeStream("Hello")
+            answer = notebook_chat_service.iter_answer(client, stream, [])
+            await anext(answer)
+            await answer.aclose()
+            return client, stream
+
+        client, stream = asyncio.run(leave_after_first_line())
+        stream.close.assert_awaited()
+        client.close.assert_awaited()
 
 
 if __name__ == "__main__":

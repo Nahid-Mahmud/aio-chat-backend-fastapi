@@ -36,6 +36,7 @@ from app.schemas.notebook import (
     SourceCreate,
 )
 from app.services import (
+    chat_service,
     embedding_service,
     ingestion_service,
     notebook_chat_service,
@@ -840,6 +841,72 @@ class TestNotebookAnswer(unittest.TestCase):
         client, stream = asyncio.run(leave_after_first_line())
         stream.close.assert_awaited()
         client.close.assert_awaited()
+
+
+class TestChatRoute(NotebookRoutesTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.prompt = [{"role": "system", "content": "Rules and excerpts"}]
+        self.prepare = self._patch(notebook_chat_service, "prepare_answer")
+        self.prepare.return_value = (self.prompt, [{"number": 1}])
+        self.ai_client = AsyncMock()
+        self._patch(
+            chat_service, "create_openrouter_client"
+        ).return_value = self.ai_client
+        self.open_stream = self._patch(chat_service, "open_openrouter_stream")
+        self.open_stream.return_value = FakeStream("Hello [1]")
+        self.chat_url = f"{self.URL}/{uuid.uuid4()}/chat"
+
+    def _patch(self, target: object, name: str) -> MagicMock:
+        patcher = patch.object(target, name)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def _ask(self, **overrides: object):
+        body = {
+            "model": "openrouter/free",
+            "source_ids": [str(uuid.uuid4())],
+            "messages": [{"role": "user", "content": "What is a neuron?"}],
+        }
+        return self.client.post(self.chat_url, json={**body, **overrides})
+
+    def test_streams_the_sources_then_the_answer(self) -> None:
+        response = self._ask()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/x-ndjson")
+        self.assertEqual(
+            [json.loads(line) for line in response.text.splitlines()],
+            [
+                {"type": "sources", "sources": [{"number": 1}]},
+                {"type": "content", "text": "Hello [1]"},
+            ],
+        )
+        sent = self.open_stream.call_args.kwargs
+        self.assertEqual(sent["messages"], self.prompt)
+        self.assertEqual(sent["reasoning"], {"enabled": False})
+
+    def test_refused_requests_never_reach_the_ai(self) -> None:
+        for overrides, expected in (
+            ({"model": "expensive/model"}, 400),
+            ({"source_ids": []}, 422),
+            ({"messages": [{"role": "user", "content": " "}]}, 422),
+        ):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(self._ask(**overrides).status_code, expected)
+        self.prepare.side_effect = HTTPException(404, "Source not found")
+        self.assertEqual(self._ask().status_code, 404)
+        self.client.cookies.clear()
+        self.assertEqual(self._ask().status_code, 401)
+        self.open_stream.assert_not_called()
+
+    def test_ai_failure_before_streaming_is_reported(self) -> None:
+        self.open_stream.side_effect = chat_service.OpenRouterProxyError(
+            "Rate limit exceeded", status_code=429
+        )
+        response = self._ask()
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json(), {"error": "Rate limit exceeded"})
+        self.ai_client.close.assert_awaited()
 
 
 if __name__ == "__main__":

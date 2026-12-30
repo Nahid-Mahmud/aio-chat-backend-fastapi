@@ -1,16 +1,26 @@
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep
+from app.core.ai_models import ALLOWED_MODELS
 from app.schemas.notebook import (
+    NotebookChatRequest,
     NotebookCreate,
     NotebookRead,
     NotebookUpdate,
     SourceCreate,
     SourceRead,
 )
-from app.services import ingestion_service, notebook_service, source_service
+from app.services import (
+    chat_service,
+    ingestion_service,
+    notebook_chat_service,
+    notebook_service,
+    source_service,
+)
 
 router = APIRouter(prefix="/notebooks", tags=["notebooks"])
 
@@ -114,3 +124,48 @@ def delete_source(
     current_user: CurrentUserDep,
 ) -> None:
     source_service.delete_source(db, current_user, notebook_id, source_id)
+
+
+@router.post("/{notebook_id}/chat")
+async def ask_notebook(
+    notebook_id: uuid.UUID,
+    payload: NotebookChatRequest,
+    db: DbDep,
+    settings: SettingsDep,
+    current_user: CurrentUserDep,
+):
+    if payload.model not in ALLOWED_MODELS:
+        return JSONResponse(
+            status_code=400, content={"error": "Selected model is not supported."}
+        )
+
+    messages, citations = await run_in_threadpool(
+        notebook_chat_service.prepare_answer, db, current_user, notebook_id, payload
+    )
+    reasoning = (
+        payload.reasoning.to_openrouter_dict()
+        if payload.reasoning is not None
+        else {"enabled": False}
+    )
+
+    client = chat_service.create_openrouter_client(settings)
+    try:
+        stream = await chat_service.open_openrouter_stream(
+            client=client,
+            settings=settings,
+            model=payload.model,
+            messages=messages,
+            reasoning=reasoning,
+        )
+    except chat_service.OpenRouterProxyError as exc:
+        await client.close()
+        return JSONResponse(status_code=exc.status_code, content={"error": exc.message})
+
+    return StreamingResponse(
+        notebook_chat_service.iter_answer(client, stream, citations),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )

@@ -1,0 +1,45 @@
+import uuid
+
+from fastapi import APIRouter, status
+
+from app.api.dependencies import CurrentUserDep, DbDep
+from app.schemas.notebook import NotebookCreate, NotebookRead, NotebookUpdate
+from app.services import notebook_service
+
+router = APIRouter(prefix="/notebooks", tags=["notebooks"])
+
+
+@router.post("", response_model=NotebookRead, status_code=status.HTTP_201_CREATED)
+def create_notebook(
+    payload: NotebookCreate, db: DbDep, current_user: CurrentUserDep
+) -> NotebookRead:
+    return notebook_service.create_notebook(db, current_user, payload)
+
+
+@router.get("", response_model=list[NotebookRead])
+def list_notebooks(db: DbDep, current_user: CurrentUserDep) -> list[NotebookRead]:
+    return notebook_service.list_notebooks(db, current_user)
+
+
+@router.get("/{notebook_id}", response_model=NotebookRead)
+def get_notebook(
+    notebook_id: uuid.UUID, db: DbDep, current_user: CurrentUserDep
+) -> NotebookRead:
+    return notebook_service.get_notebook(db, current_user, notebook_id)
+
+
+@router.patch("/{notebook_id}", response_model=NotebookRead)
+def update_notebook(
+    notebook_id: uuid.UUID,
+    payload: NotebookUpdate,
+    db: DbDep,
+    current_user: CurrentUserDep,
+) -> NotebookRead:
+    return notebook_service.update_notebook(db, current_user, notebook_id, payload)
+
+
+@router.delete("/{notebook_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_notebook(
+    notebook_id: uuid.UUID, db: DbDep, current_user: CurrentUserDep
+) -> None:
+    notebook_service.delete_notebook(db, current_user, notebook_id)

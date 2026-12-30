@@ -11,16 +11,21 @@ from app.services.auth_service import TokenPair
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+def _is_secure_cookie(settings: Settings) -> bool:
+    return settings.environment == "production" and not settings.debug
+
+
 def _set_auth_cookies(
     response: Response, tokens: TokenPair, settings: Settings
 ) -> None:
+    secure = _is_secure_cookie(settings)
 
     response.set_cookie(
         key="access_token",
         value=tokens.access_token,
         max_age=settings.access_token_expire_minutes * 60,
         httponly=True,
-        secure=True,
+        secure=secure,
         samesite="lax",
         path="/",
     )
@@ -30,20 +35,20 @@ def _set_auth_cookies(
         value=tokens.refresh_token,
         max_age=settings.refresh_token_expire_days * 86400,
         httponly=True,
-        secure=True,
+        secure=secure,
         samesite="lax",
         path="/",
     )
 
 
-def _clear_auth_cookies(response: Response) -> None:
-
-    response.delete_cookie("access_token", path="/", samesite="lax", secure=True)
+def _clear_auth_cookies(response: Response, settings: Settings) -> None:
+    secure = _is_secure_cookie(settings)
+    response.delete_cookie("access_token", path="/", samesite="lax", secure=secure)
     response.delete_cookie(
         "refresh_token",
         path="/",
         samesite="lax",
-        secure=True,
+        secure=secure,
     )
 
 
@@ -94,11 +99,12 @@ def refresh(
 def logout(
     response: Response,
     db: DbDep,
+    settings: SettingsDep,
     refresh_token: Annotated[str | None, Cookie()] = None,
 ) -> None:
     if refresh_token is not None:
         auth_service.revoke_refresh_token(db, refresh_token)
-    _clear_auth_cookies(response)
+    _clear_auth_cookies(response, settings)
 
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
@@ -106,9 +112,10 @@ def logout_all(
     response: Response,
     current_user: CurrentUserDep,
     db: DbDep,
+    settings: SettingsDep,
 ) -> None:
     auth_service.revoke_all_user_tokens(db, current_user)
-    _clear_auth_cookies(response)
+    _clear_auth_cookies(response, settings)
 
 
 @router.post("/google", response_model=UserRead)

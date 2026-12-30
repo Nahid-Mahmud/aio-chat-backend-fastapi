@@ -33,6 +33,13 @@ class Settings(BaseSettings):
     openrouter_site_url: str = "http://localhost:3000"
     openrouter_app_title: str = "Personal Chatbot"
 
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_cache_dir: str = ".cache/fastembed"
+
+    # Optional: only needed if YouTube blocks your server's IP.
+    youtube_proxy_username: str = ""
+    youtube_proxy_password: str = ""
+
     admin_email: str | None = None
     admin_password: str | None = None
     admin_full_name: str | None = None

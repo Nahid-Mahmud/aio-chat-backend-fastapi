@@ -311,3 +311,18 @@ class TestApiDocsVisibility(unittest.TestCase):
         finally:
             get_settings.cache_clear()
             importlib.reload(app_main)
+
+
+class TestStartup(unittest.TestCase):
+    def test_model_is_loaded_before_the_first_request(self) -> None:
+        with patch.object(app_main, "get_embedding_model") as load_model:
+            with TestClient(app_main.app):
+                load_model.assert_called_once_with()
+
+    def test_api_starts_when_the_model_cannot_load(self) -> None:
+        with (
+            patch.object(app_main, "get_embedding_model", side_effect=OSError("offline")),
+            self.assertLogs("app.main", level="ERROR"),
+            TestClient(app_main.app) as client,
+        ):
+            self.assertEqual(client.get("/").status_code, 200)

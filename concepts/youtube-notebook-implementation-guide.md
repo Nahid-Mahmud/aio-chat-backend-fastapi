@@ -86,21 +86,21 @@ ASK A QUESTION
 2. Do one section, then run its **▶ Checkpoint** before moving on.
 3. When a block says "append", add it below your existing code and move its imports to the top of the file.
 
-> **Note:** the code was written against this repo's current files, but it has not been executed yet. Treat each checkpoint as a real test, not a formality.
+> **Note:** this repo contains the finished code for Chapters 2 to 11, and every checkpoint has been run against YouTube, Postgres and OpenRouter. The frontend (Chapter 12) and the production checks (Chapter 13) are still to do.
 
 ### Progress checklist
 
 - [ ] Ch. 1 Understand RAG
-- [ ] Ch. 2 Setup
-- [ ] Ch. 3 Database
-- [ ] Ch. 4 Schemas
-- [ ] Ch. 5 Notebook routes (1–5)
-- [ ] Ch. 6 YouTube functions
-- [ ] Ch. 7 Chunking and embeddings
-- [ ] Ch. 8 Ingestion and source routes (6–10)
-- [ ] Ch. 9 Retrieval
-- [ ] Ch. 10 Chat route (11)
-- [ ] Ch. 11 Tests and full run
+- [x] Ch. 2 Setup
+- [x] Ch. 3 Database
+- [x] Ch. 4 Schemas
+- [x] Ch. 5 Notebook routes (1–5)
+- [x] Ch. 6 YouTube functions
+- [x] Ch. 7 Chunking and embeddings
+- [x] Ch. 8 Ingestion and source routes (6–10)
+- [x] Ch. 9 Retrieval
+- [x] Ch. 10 Chat route (11)
+- [x] Ch. 11 Tests and full run
 - [ ] Ch. 12 Frontend contract
 - [ ] Ch. 13 Production checks
 
@@ -931,6 +931,7 @@ from app.core.config import Settings
 VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 OEMBED_URL = "https://www.youtube.com/oembed"
+REQUEST_TIMEOUT_SECONDS = 10
 
 
 class YouTubeError(Exception):
@@ -1026,7 +1027,7 @@ def fetch_title(video_id: str) -> str:
                 "url": f"https://www.youtube.com/watch?v={video_id}",
                 "format": "json",
             },
-            timeout=10,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         title = response.json().get("title")
@@ -1045,15 +1046,24 @@ def fetch_title(video_id: str) -> str:
 **Why it exists:** gets the words and times, and turns library errors into helpful messages.
 
 ```python
+class _TimeoutSession(requests.Session):
+    """youtube-transcript-api sets no timeout, so a stalled request would hang forever."""
+
+    def request(self, *args, **kwargs) -> requests.Response:
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT_SECONDS)
+        return super().request(*args, **kwargs)
+
+
 def _build_api(settings: Settings) -> YouTubeTranscriptApi:
     if settings.youtube_proxy_username and settings.youtube_proxy_password:
         return YouTubeTranscriptApi(
             proxy_config=WebshareProxyConfig(
                 proxy_username=settings.youtube_proxy_username,
                 proxy_password=settings.youtube_proxy_password,
-            )
+            ),
+            http_client=_TimeoutSession(),
         )
-    return YouTubeTranscriptApi()
+    return YouTubeTranscriptApi(http_client=_TimeoutSession())
 
 
 def fetch_transcript(video_id: str, settings: Settings) -> Transcript:
@@ -1086,6 +1096,7 @@ def fetch_transcript(video_id: str, settings: Settings) -> Transcript:
 - **The `min` trick:** `False` sorts before `True`. So English comes first, then human-written captions before automatic ones.
 - **Order of `except` matters.** `CouldNotRetrieveTranscript` is the parent of the others, so it goes last.
 - **A new API object per call:** the library says its object is not thread-safe.
+- **`_TimeoutSession`:** the library's own requests have no timeout. Without this class, one stalled connection could block a background task forever.
 
 **▶ Checkpoint** (contacts YouTube)
 
@@ -1403,7 +1414,7 @@ def ingest_source(source_id: uuid.UUID, settings: Settings) -> None:
 ```
 
 **Common mistakes**
-- **Passing the request's `db` in.** That session belongs to a request that has finished. The task opens its own with `SessionLocal()`.
+- **Passing the request's `db` in.** FastAPI 0.168 closes that session only after the background task ends, so one slow video would hold a database connection the whole time. The task opens its own short sessions with `SessionLocal()`.
 - **Holding a session during slow work.** Each helper opens and closes its own, so no connection sits idle during a download.
 - **Showing raw exceptions to users.** Details go to the log; the user gets a safe sentence.
 
@@ -1913,7 +1924,10 @@ def build_messages(
     recent = history[-MAX_HISTORY_MESSAGES:]
     return [
         {"role": "system", "content": system},
-        *({"role": m.role, "content": m.content} for m in recent),
+        *(
+            {"role": message.role, "content": message.content}
+            for message in recent
+        ),
     ]
 ```
 
@@ -2094,6 +2108,8 @@ We test our own logic and replace YouTube, the model and OpenRouter with fakes. 
 The existing `FakeContextSession` cannot do vector maths, so these tests replace whole services. Real search is checked by hand in 11.2.
 
 ## 11.1 `tests/test_notebooks.py`
+
+> **Note:** this is a short starting version. The [test file in this repo](../tests/test_notebooks.py) covers more, including the notebook and source routes, the retry rules and the timeout.
 
 ```python
 import json
@@ -2348,13 +2364,13 @@ The second command confirms that you broke nothing else.
 
 ## 11.2 Full run by hand
 
-- [ ] Create a notebook and add a captioned video. It becomes `ready`.
-- [ ] Ask about something said in it. The timestamp link opens the right moment.
-- [ ] Ask about something not in it. The answer says so.
-- [ ] Add a **long** video, so search is used instead of the full transcript, and ask again.
-- [ ] Add two videos, tick one, and ask about the other. It should not know.
-- [ ] Add the same video twice: `409`.
-- [ ] Log in as a second user and request the first user's notebook: `404`.
+- [x] Create a notebook and add a captioned video. It becomes `ready`.
+- [x] Ask about something said in it. The timestamp link opens the right moment.
+- [x] Ask about something not in it. The answer says so.
+- [x] Add a **long** video, so search is used instead of the full transcript, and ask again.
+- [x] Add two videos, tick one, and ask about the other. It should not know.
+- [x] Add the same video twice: `409`.
+- [x] Log in as a second user and request the first user's notebook: `404`.
 
 ### Learn more
 - [unittest.mock](https://docs.python.org/3/library/unittest.mock.html)

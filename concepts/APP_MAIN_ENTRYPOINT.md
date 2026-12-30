@@ -203,7 +203,7 @@ uv run fastapi run     # production server, no auto-reload
 
 | Service | Image | Port mapping | Internal port | Notes |
 |---------|-------|--------------|---------------|-------|
-| `db` | `postgres:16-alpine` | `${POSTGRES_PORT}:5432` (host:container) | `5432` | Postgres database |
+| `db` | `pgvector/pgvector:1.0.0-pg16-bookworm` | `${POSTGRES_PORT}:5432` (host:container) | `5432` | Postgres database |
 | `api` | built from `Dockerfile` | `${API_PORT}:8000` | `8000` | FastAPI app |
 
 **Inter-service connectivity:**

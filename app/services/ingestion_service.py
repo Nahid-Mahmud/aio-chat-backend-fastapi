@@ -1,0 +1,92 @@
+import logging
+import uuid
+
+from sqlalchemy import delete, update
+
+from app.core.config import Settings
+from app.core.database import SessionLocal
+from app.models.notebook import NotebookSource, SourceChunk
+from app.services import (
+    chunking_service,
+    embedding_service,
+    source_service,
+    youtube_service,
+)
+from app.services.chunking_service import Chunk
+from app.services.youtube_service import YouTubeError
+
+logger = logging.getLogger(__name__)
+
+
+def _claim(source_id: uuid.UUID) -> str | None:
+    """Move pending → processing. Return the video ID, or None if not available."""
+    with SessionLocal() as db:
+        video_id = db.scalar(
+            update(NotebookSource)
+            .where(NotebookSource.id == source_id, NotebookSource.status == "pending")
+            .values(status="processing", error_message=None)
+            .returning(NotebookSource.video_id)
+        )
+        db.commit()
+        return video_id
+
+
+def _mark_failed(source_id: uuid.UUID, message: str) -> None:
+    with SessionLocal() as db:
+        db.execute(
+            update(NotebookSource)
+            .where(NotebookSource.id == source_id)
+            .values(status="failed", error_message=message)
+        )
+        db.commit()
+
+
+def _save_result(
+    source_id: uuid.UUID,
+    title: str,
+    language_code: str,
+    chunks: list[Chunk],
+    vectors: list[list[float]],
+) -> None:
+    with SessionLocal() as db:
+        source = db.get(NotebookSource, source_id, with_for_update=True)
+        if source is None:
+            return  # the user deleted it while we were working
+        db.execute(delete(SourceChunk).where(SourceChunk.source_id == source_id))
+        db.add_all(
+            SourceChunk(
+                source_id=source_id,
+                chunk_index=chunk.index,
+                text=chunk.text,
+                start_seconds=chunk.start_seconds,
+                end_seconds=chunk.end_seconds,
+                embedding=vector,
+            )
+            for chunk, vector in zip(chunks, vectors, strict=True)
+        )
+        source.title = title
+        source.language_code = language_code
+        source.status = "ready"
+        source.is_selected = source_service.has_selection_room(db, source.notebook_id)
+        source.error_message = None
+        db.commit()
+
+
+def ingest_source(source_id: uuid.UUID, settings: Settings) -> None:
+    video_id = _claim(source_id)
+    if video_id is None:
+        return
+
+    try:
+        transcript = youtube_service.fetch_transcript(video_id, settings)
+        chunks = chunking_service.chunk_transcript(transcript.snippets)
+        if not chunks:
+            raise YouTubeError("This video's captions are empty.")
+        vectors = embedding_service.embed_passages([c.text for c in chunks])
+        title = youtube_service.fetch_title(video_id)
+        _save_result(source_id, title, transcript.language_code, chunks, vectors)
+    except YouTubeError as exc:
+        _mark_failed(source_id, exc.message)
+    except Exception:
+        logger.exception("Ingestion failed for source %s", source_id)
+        _mark_failed(source_id, "Something went wrong while processing this video.")

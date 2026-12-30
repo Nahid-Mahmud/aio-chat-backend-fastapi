@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:1.0.0-pg16-bookworm
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -9,7 +9,7 @@ services:
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_pgvector_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-aio_chat}"]
       interval: 5s
@@ -40,10 +40,15 @@ services:
       OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
       OPENROUTER_SITE_URL: ${OPENROUTER_SITE_URL:-http://localhost:3000}
       OPENROUTER_APP_TITLE: ${OPENROUTER_APP_TITLE:-Personal Chatbot}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      EMBEDDING_CACHE_DIR: /app/.cache/fastembed
+      YOUTUBE_PROXY_USERNAME: ${YOUTUBE_PROXY_USERNAME:-}
+      YOUTUBE_PROXY_PASSWORD: ${YOUTUBE_PROXY_PASSWORD:-}
     volumes:
       - ./app:/app/app
       - ./alembic.ini:/app/alembic.ini
       - ./alembic:/app/alembic
+      - fastembed_cache:/app/.cache/fastembed
     depends_on:
       db:
         condition: service_healthy
@@ -69,4 +74,5 @@ services:
         condition: service_healthy
 
 volumes:
-  postgres_data:
+  postgres_pgvector_data:
+  fastembed_cache:

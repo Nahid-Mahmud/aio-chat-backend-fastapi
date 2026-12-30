@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import True_
 
 from app.api.dependencies import get_db
 from app.core.config import Settings, get_settings
@@ -20,6 +21,8 @@ def _matches_clause(obj: object, clause: object) -> bool:
     op = clause.operator
     if op is operators.eq:
         return actual == clause.right.value
+    if op is operators.is_ and isinstance(clause.right, True_):
+        return actual is True
     raise AssertionError(f"Unsupported criterion operator: {op!r}")
 
 

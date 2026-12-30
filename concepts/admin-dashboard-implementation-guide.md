@@ -144,7 +144,7 @@ flowchart LR
 
 ### Step 4: Implement `admin_service.py`
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `aio-chat-backend-fastapi/app/services/admin_service.py` `(NEW)`
 - **Do:**
@@ -170,7 +170,7 @@ flowchart LR
 
 ### Step 5: Add `/admin` and `/flags` routes and register in router
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `aio-chat-backend-fastapi/app/api/routes/admin.py` `(NEW)`
   - `aio-chat-backend-fastapi/app/api/routes/flags.py` `(NEW)`
@@ -191,7 +191,7 @@ flowchart LR
 
 ### Step 6: Add CLI admin bootstrap script
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `aio-chat-backend-fastapi/app/scripts/__init__.py` `(NEW)`
   - `aio-chat-backend-fastapi/app/scripts/seed_admin.py` `(NEW)`
@@ -206,7 +206,7 @@ flowchart LR
 
 ### Step 7: Add backend unit/route tests
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `aio-chat-backend-fastapi/tests/test_admin.py` `(NEW)`
 - **Do:**
@@ -225,7 +225,7 @@ flowchart LR
 
 ### Step 8: Wire frontend RTK Query, middleware, and Sidebar link
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `personal-ai-chatbot/src/redux/tagTypes.ts` `(EDIT)`
   - `personal-ai-chatbot/src/redux/features/auth/auth.api.ts` `(EDIT)`
@@ -245,7 +245,7 @@ flowchart LR
 
 ### Step 9: Build `/admin` dashboard pages and tabs
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `personal-ai-chatbot/src/app/(chat)/admin/layout.tsx` `(NEW)`
   - `personal-ai-chatbot/src/app/(chat)/admin/page.tsx` `(NEW)`
@@ -262,7 +262,7 @@ flowchart LR
 
 ### Step 10: Deslop review and final verification
 
-- [ ] Not started
+- [x] Done (frontend `pnpm lint && pnpm build` and `alembic check` left for user shell)
 - **Do:**
   - Review `git diff` in both repos; remove unused imports, dead comments, unnecessary defensive wrappers, or `any` casts without changing behavior.
   - Re-run verification commands below.

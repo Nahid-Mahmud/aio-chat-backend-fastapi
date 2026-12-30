@@ -1,13 +1,30 @@
 import unittest
 import uuid
 from datetime import UTC, datetime
+from unittest.mock import MagicMock, patch
 
+import requests
 from pydantic import ValidationError
+from youtube_transcript_api import (
+    IpBlocked,
+    TranscriptsDisabled,
+    VideoUnavailable,
+    YouTubeTranscriptApi,
+)
 
 from app.core.ai_models import MAX_SOURCES_PER_QUESTION
 from app.models.auth import User
 from app.models.notebook import Notebook
 from app.schemas.notebook import NotebookChatRequest, NotebookCreate, SourceCreate
+from app.services import youtube_service
+from app.services.chunking_service import chunk_transcript
+from app.services.youtube_service import (
+    Snippet,
+    YouTubeError,
+    extract_video_id,
+    fetch_title,
+    fetch_transcript,
+)
 from tests.test_contexts import ContextsTestCase, FakeContextSession
 
 
@@ -167,6 +184,165 @@ class TestNotebookRoutes(ContextsTestCase):
                         response.json(), {"detail": "Notebook not found"}
                     )
         self.assertEqual([n.title for n in self.db.tables[Notebook]], ["Private"])
+
+
+VIDEO_ID = "aircAruvnKk"
+
+
+class TestExtractVideoId(unittest.TestCase):
+    def test_accepts_known_link_shapes(self) -> None:
+        for url in (
+            f"https://www.youtube.com/watch?v={VIDEO_ID}&t=5s",
+            f"https://www.youtube.com/watch?list=PL1&v={VIDEO_ID}",
+            f"  youtu.be/{VIDEO_ID}?si=abc ",
+            f"https://m.youtube.com/shorts/{VIDEO_ID}",
+            f"https://youtube.com/live/{VIDEO_ID}",
+            f"https://www.youtube.com/embed/{VIDEO_ID}",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(extract_video_id(url), VIDEO_ID)
+
+    def test_rejects_everything_else(self) -> None:
+        for url in (
+            "",
+            "hello",
+            VIDEO_ID,
+            f"https://evil.com/watch?v={VIDEO_ID}",
+            f"https://evil.com/?x=youtube.com/watch?v={VIDEO_ID}",
+            f"https://youtube.com.evil.com/watch?v={VIDEO_ID}",
+            f"https://youtube.com@evil.com/watch?v={VIDEO_ID}",
+            f"ftp://youtube.com/watch?v={VIDEO_ID}",
+            "https://www.youtube.com/watch?v=short",
+            f"https://www.youtube.com/watch?v={VIDEO_ID}extra",
+            "https://www.youtube.com/@3blue1brown",
+            "http://localhost:5432",
+            "http://[broken",
+        ):
+            with self.subTest(url=url), self.assertRaises(YouTubeError):
+                extract_video_id(url)
+
+
+class TestFetchTitle(unittest.TestCase):
+    def _fetch(self, **get: object) -> str:
+        with patch.object(youtube_service.requests, "get", **get):
+            return fetch_title(VIDEO_ID)
+
+    def test_uses_the_real_title_cut_to_the_column_size(self) -> None:
+        response = MagicMock()
+        response.json.return_value = {"title": f" {'a' * 400} "}
+        self.assertEqual(self._fetch(return_value=response), "a" * 300)
+
+    def test_falls_back_when_youtube_gives_no_title(self) -> None:
+        not_found = MagicMock()
+        not_found.raise_for_status.side_effect = requests.HTTPError("404")
+        not_json = MagicMock()
+        not_json.json.side_effect = ValueError("not JSON")
+        blank = MagicMock()
+        blank.json.return_value = {"title": "  "}
+        for case in (
+            {"side_effect": requests.Timeout()},
+            {"return_value": not_found},
+            {"return_value": not_json},
+            {"return_value": blank},
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self._fetch(**case), f"YouTube video {VIDEO_ID}")
+
+
+class TestFetchTranscript(unittest.TestCase):
+    def setUp(self) -> None:
+        self.settings = MagicMock(youtube_proxy_username="", youtube_proxy_password="")
+
+    def _track(self, code: str, generated: bool, text: str) -> MagicMock:
+        track = MagicMock(language_code=code, is_generated=generated)
+        track.fetch.return_value = [MagicMock(text=text, start=1.5, duration=2.0)]
+        return track
+
+    def _fetch(self, **listing: object) -> youtube_service.Transcript:
+        with patch.object(YouTubeTranscriptApi, "list", **listing):
+            return fetch_transcript(VIDEO_ID, self.settings)
+
+    def test_prefers_english_then_human_written_captions(self) -> None:
+        german = self._track("de", False, "german")
+        automatic = self._track("en", True, "automatic")
+        written = self._track("en-GB", False, "written")
+        for tracks, expected in (
+            ([german, automatic, written], "written"),
+            ([german, automatic], "automatic"),
+            ([german], "german"),
+        ):
+            with self.subTest(expected=expected):
+                transcript = self._fetch(return_value=tracks)
+                self.assertEqual(transcript.snippets, [Snippet(expected, 1.5, 2.0)])
+
+    def test_each_failure_gives_a_message_the_user_can_understand(self) -> None:
+        for failure, expected in (
+            ({"return_value": []}, "no captions"),
+            ({"side_effect": TranscriptsDisabled(VIDEO_ID)}, "no captions"),
+            ({"side_effect": VideoUnavailable(VIDEO_ID)}, "unavailable or private"),
+            ({"side_effect": IpBlocked(VIDEO_ID)}, "blocking requests"),
+            ({"side_effect": requests.Timeout()}, "Could not read"),
+        ):
+            with self.subTest(failure=failure):
+                with self.assertRaises(YouTubeError) as caught:
+                    self._fetch(**failure)
+                self.assertIn(expected, caught.exception.message)
+
+    def test_library_requests_have_a_timeout(self) -> None:
+        with patch.object(
+            requests.adapters.HTTPAdapter, "send", side_effect=requests.Timeout()
+        ) as send, self.assertRaises(YouTubeError):
+            fetch_transcript(VIDEO_ID, self.settings)
+        self.assertEqual(
+            send.call_args.kwargs["timeout"], youtube_service.REQUEST_TIMEOUT_SECONDS
+        )
+
+
+class TestChunkTranscript(unittest.TestCase):
+    def _words(self, count: int) -> list[Snippet]:
+        return [Snippet(f"word{i}", float(i), 1.0) for i in range(count)]
+
+    def test_chunks_overlap_fit_the_limit_and_keep_their_times(self) -> None:
+        chunks = chunk_transcript(self._words(7), max_chars=17, overlap_chars=5)
+        self.assertEqual(
+            [(c.index, c.text, c.start_seconds, c.end_seconds) for c in chunks],
+            [
+                (0, "word0 word1 word2", 0.0, 3.0),
+                (1, "word2 word3 word4", 2.0, 5.0),
+                (2, "word4 word5 word6", 4.0, 7.0),
+            ],
+        )
+
+    def test_overlap_is_dropped_when_the_next_caption_needs_the_room(self) -> None:
+        snippets = [
+            Snippet("aaaa", 0.0, 1.0),
+            Snippet("bbbb", 1.0, 1.0),
+            Snippet("c" * 9, 2.0, 1.0),
+        ]
+        chunks = chunk_transcript(snippets, max_chars=10, overlap_chars=4)
+        self.assertEqual([c.text for c in chunks], ["aaaa bbbb", "c" * 9])
+
+    def test_a_caption_longer_than_the_limit_is_kept(self) -> None:
+        snippets = [
+            Snippet("short", 0.0, 1.0),
+            Snippet("x" * 30, 1.0, 1.0),
+            Snippet("end", 2.0, 1.0),
+        ]
+        chunks = chunk_transcript(snippets, max_chars=10, overlap_chars=5)
+        self.assertEqual([c.text for c in chunks], ["short", "x" * 30, "end"])
+
+    def test_cleans_captions_and_skips_empty_ones(self) -> None:
+        snippets = [
+            Snippet("  ", 0.0, 1.0),
+            Snippet("salt &amp;\n pepper", 5.0, 2.0),
+        ]
+        (chunk,) = chunk_transcript(snippets)
+        self.assertEqual(chunk.text, "salt & pepper")
+        self.assertEqual((chunk.start_seconds, chunk.end_seconds), (5.0, 7.0))
+
+    def test_transcript_without_words_has_no_chunks(self) -> None:
+        self.assertEqual(chunk_transcript([]), [])
+        self.assertEqual(chunk_transcript([Snippet(" ", 0.0, 1.0)]), [])
 
 
 if __name__ == "__main__":

@@ -1,15 +1,38 @@
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.middleware import SecurityHeadersMiddleware
 from app.schemas.common import RootResponse
+from app.services.embedding_service import get_embedding_model
+
+logger = logging.getLogger(__name__)
 
 settings = get_settings()
 is_dev = settings.environment.lower() == "development"
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+    """Load the embedding model before the API accepts requests."""
+    try:
+        await run_in_threadpool(get_embedding_model)
+    except Exception:
+        # Login and normal chat do not need the model, so the API still starts.
+        logger.exception(
+            "Embedding model not loaded; the next notebook request retries."
+        )
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.app_name,
     version=settings.app_version,
     debug=settings.debug,

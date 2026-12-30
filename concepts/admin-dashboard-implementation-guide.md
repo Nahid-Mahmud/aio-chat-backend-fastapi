@@ -109,7 +109,7 @@ flowchart LR
 
 ### Step 2: Create and apply Alembic migration
 
-- [ ] Not started
+- [x] Done (user-applied `c031b2eb0700_add_feature_flag.py`)
 - **Files:**
   - `aio-chat-backend-fastapi/alembic/versions/<rev>_add_user_role_and_feature_flags.py` `(NEW)`
 - **Do:**
@@ -123,7 +123,7 @@ flowchart LR
 
 ### Step 3: Add `role` to `UserRead`, `AdminUserDep`, and admin schemas
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `aio-chat-backend-fastapi/app/schemas/auth.py` `(EDIT)`
   - `aio-chat-backend-fastapi/app/api/dependencies.py` `(EDIT)`

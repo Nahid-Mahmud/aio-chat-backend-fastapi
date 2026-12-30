@@ -19,6 +19,7 @@ from app.core.database import Base
 
 if TYPE_CHECKING:
     from app.models.context import ChatContext
+    from app.models.notebook import Notebook
 
 
 class User(Base):
@@ -64,6 +65,10 @@ class User(Base):
 
     contexts: Mapped[list["ChatContext"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
+    )
+
+    notebooks: Mapped[list["Notebook"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
 
 

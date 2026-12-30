@@ -6,7 +6,8 @@ Backend API service for AIO Chat built with FastAPI, SQLAlchemy 2.x, and Postgre
 
 - **Framework:** FastAPI (`fastapi[standard]`)
 - **Language:** Python 3.12+
-- **ORM & Migrations:** SQLAlchemy 2.x, Alembic, `psycopg[binary]` (PostgreSQL 16)
+- **ORM & Migrations:** SQLAlchemy 2.x, Alembic, `psycopg[binary]` (PostgreSQL 16 with `pgvector`)
+- **Notebook feature:** `youtube-transcript-api`, `fastembed` (local embeddings), OpenRouter for answers
 - **Auth & Security:** PyJWT, `pwdlib[argon2]`, `google-auth`
 - **Configuration:** `pydantic-settings` (loaded from `.env`)
 - **Package Manager & Runtime:** `uv`, Docker & Docker Compose
@@ -70,6 +71,10 @@ Key environment variables (`app/core/config.py`):
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token TTL in minutes | `15` |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh token TTL in days | `30` |
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID | *(required)* |
+| `OPENROUTER_API_KEY` | OpenRouter key for chat and notebook answers | *(required for chat)* |
+| `EMBEDDING_MODEL` | Local embedding model for notebook search | `BAAI/bge-small-en-v1.5` |
+| `EMBEDDING_CACHE_DIR` | Folder for the downloaded model (65 MB) | `.cache/fastembed` |
+| `YOUTUBE_PROXY_USERNAME`, `YOUTUBE_PROXY_PASSWORD` | Webshare proxy, if YouTube blocks the server | *(empty)* |
 
 ### 2. Run Locally with `uv`
 
@@ -109,6 +114,7 @@ Once running on `http://localhost:8000`:
 - `GET /` — Root welcome response (`RootResponse`)
 - `GET /api/v1/health` — Service liveness check (`{"status": "ok"}`)
 - `GET /api/v1/health/db` — Database connectivity check (`SELECT 1`)
+- `/api/v1/notebooks/*`: notebooks, their YouTube sources, and chat with those sources
 - `GET /docs` — Swagger UI (OpenAPI documentation)
 - `GET /redoc` — ReDoc API documentation
 
@@ -129,3 +135,4 @@ uv run python -m unittest discover -s tests
 - [Database & Dependency Injection](concepts/database-and-dependency-injection.md)
 - [Authentication Strategies](concepts/authentication-strategies.md)
 - [Authentication Implementation Guide](concepts/authentication-implementation-guide.md)
+- [YouTube Notebook Implementation Guide](concepts/youtube-notebook-implementation-guide.md)

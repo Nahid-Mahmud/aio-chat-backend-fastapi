@@ -80,7 +80,7 @@ flowchart LR
 
 ### Step 0: Baseline check
 
-- [ ] Not started
+- [x] Done (see Discovered issues)
 - **Do:**
   - In `aio-chat-backend-fastapi`: run `uv run pytest` and `uv run alembic current`.
   - In `personal-ai-chatbot`: run `pnpm lint`.
@@ -88,7 +88,7 @@ flowchart LR
 
 ### Step 1: Add `User.role` and `FeatureFlag` model
 
-- [ ] Not started
+- [x] Done
 - **Files:**
   - `aio-chat-backend-fastapi/app/models/auth.py` `(EDIT)`
   - `aio-chat-backend-fastapi/app/models/feature_flag.py` `(NEW)`
@@ -310,4 +310,7 @@ Manual checks:
 
 ## Discovered issues
 
-(Executor appends here. Leave empty.)
+- Step 0: `uv run pytest` is not installed (`pyproject.toml` uses stdlib `unittest`). `uv run python -m unittest discover -s tests` passed 97/108 with 11 pre-existing failures in `tests/test_auth.py` expecting `secure=False` cookies.
+- Step 0: `pnpm lint` could not run in agent shell (`node` not on `PATH`).
+- Step 0: `ef69335d5f6e_admin_role_added.py` omitted `ck_users_role` `CheckConstraint` — add it in Step 2's migration (`down_revision = "ef69335d5f6e"`).
+- Step 1: `User.role` was already implemented in `app/models/auth.py`; only created `app/models/feature_flag.py` and exported `FeatureFlag`.

@@ -2,6 +2,8 @@
 
 Backend API service for AIO Chat built with FastAPI, SQLAlchemy 2.x, and PostgreSQL, managed with `uv`.
 
+It provides user accounts, streaming AI chat through OpenRouter, saved chat contexts, an admin API with feature flags, and notebooks that answer questions about YouTube videos with links to the matching moments.
+
 ## Tech Stack
 
 - **Framework:** FastAPI (`fastapi[standard]`)
@@ -16,25 +18,22 @@ Backend API service for AIO Chat built with FastAPI, SQLAlchemy 2.x, and Postgre
 
 ```text
 .
+├── alembic/                  # Database migrations
 ├── app/
 │   ├── api/
-│   │   ├── dependencies.py   # Shared FastAPI dependencies (e.g., DbDep / get_db)
+│   │   ├── dependencies.py   # Shared dependencies (DbDep, CurrentUserDep, AdminUserDep, SettingsDep)
 │   │   ├── router.py         # Versioned API router (/api/v1)
-│   │   └── routes/
-│   │       └── health.py     # Health check endpoints
-│   ├── core/
-│   │   ├── config.py         # Pydantic Settings configuration
-│   │   └── database.py       # SQLAlchemy engine, SessionLocal, and Base
-│   ├── models/
-│   │   └── auth.py           # SQLAlchemy ORM models
-│   ├── schemas/
-│   │   └── common.py         # Shared Pydantic response schemas
+│   │   └── routes/           # admin, auth, chat, contexts, flags, health, notebooks
+│   ├── core/                 # Settings, database, security, middleware, AI model limits
+│   ├── models/               # SQLAlchemy ORM models
+│   ├── schemas/              # Pydantic request and response schemas
+│   ├── scripts/
+│   │   └── seed_admin.py     # Creates or promotes an admin user
 │   ├── services/             # Business logic layer
 │   └── main.py               # FastAPI application entrypoint
-├── concepts/                 # Architecture and design notes
-├── docs/                     # Project documentation
-├── tests/
-│   └── test_main.py          # Unit tests using unittest and TestClient
+├── concepts/                 # Architecture notes and implementation guides
+├── docs/                     # Run and command guide
+├── tests/                    # Unit tests using unittest and TestClient
 ├── .env.example              # Example environment variables
 ├── Dockerfile
 ├── docker-compose.yml
@@ -60,11 +59,12 @@ Key environment variables (`app/core/config.py`):
 | `APP_VERSION` | Application version | `0.1.0` |
 | `API_V1_PREFIX` | Base prefix for v1 API routes | `/api/v1` |
 | `DEBUG` | Enable FastAPI debug mode | `false` |
+| `CORS_ORIGINS` | Allowed browser origins, separated by commas | `http://localhost:3000` |
 | `DATABASE_URL` | SQLAlchemy PostgreSQL connection string | `postgresql+psycopg://postgres:postgres@localhost:5432/aio_chat` |
 | `POSTGRES_USER` | PostgreSQL user (Docker Compose) | `postgres` |
 | `POSTGRES_PASSWORD` | PostgreSQL password (Docker Compose) | `postgres` |
 | `POSTGRES_DB` | PostgreSQL database name (Docker Compose) | `aio_chat` |
-| `POSTGRES_PORT` | Host port mapped to Postgres `5432` | `5433` (`.env.example`) / `5432` (Compose default) |
+| `POSTGRES_PORT` | Host port mapped to Postgres `5432` | `5432` |
 | `API_PORT` | Host port mapped to API `8000` | `8000` |
 | `JWT_SECRET_KEY` | Secret key for signing JWTs | *(required)* |
 | `JWT_ALGORITHM` | JWT signing algorithm | `HS256` |
@@ -84,6 +84,19 @@ Install dependencies:
 uv sync
 ```
 
+Start PostgreSQL and apply the migrations:
+
+```bash
+docker compose up -d db
+uv run alembic upgrade head
+```
+
+Create an admin user (optional). The script reads the `ADMIN_*` values in `.env`:
+
+```bash
+uv run python -m app.scripts.seed_admin
+```
+
 Start the development server (with auto-reload):
 
 ```bash
@@ -98,7 +111,7 @@ uv run fastapi run app/main.py --host 0.0.0.0 --port 8000
 
 ### 3. Run with Docker Compose
 
-Start PostgreSQL 16 and the FastAPI service:
+Start PostgreSQL 16 and the FastAPI service. The `api` container applies the migrations when it starts:
 
 ```bash
 docker compose up --build
@@ -109,14 +122,49 @@ docker compose up --build
 
 ## API Endpoints
 
-Once running on `http://localhost:8000`:
+The API runs on `http://localhost:8000`. All paths except `/`, `/docs` and `/redoc` start with `/api/v1`.
 
-- `GET /` — Root welcome response (`RootResponse`)
-- `GET /api/v1/health` — Service liveness check (`{"status": "ok"}`)
-- `GET /api/v1/health/db` — Database connectivity check (`SELECT 1`)
-- `/api/v1/notebooks/*`: notebooks, their YouTube sources, and chat with those sources
-- `GET /docs` — Swagger UI (OpenAPI documentation)
-- `GET /redoc` — ReDoc API documentation
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/` | Welcome response |
+| `GET` | `/health`, `/health/db` | Service and database checks |
+| `POST` | `/auth/register`, `/auth/login`, `/auth/google` | Create an account or sign in |
+| `POST` | `/auth/refresh`, `/auth/logout`, `/auth/logout-all` | Renew or end sessions |
+| `GET` | `/auth/me` | Current user |
+| `POST` | `/chat` | Stream an AI answer |
+| `POST` | `/chat/title` | Generate a chat title |
+| `GET`, `POST` | `/contexts` | List or create chat contexts |
+| `GET`, `PATCH`, `DELETE` | `/contexts/{context_id}` | Read, change or delete a context |
+| `GET` | `/flags` | Feature flags |
+| `GET` | `/admin/users` | List users (admin only) |
+| `PATCH` | `/admin/users/{user_id}` | Change a user (admin only) |
+| `GET`, `POST` | `/admin/flags` | List or create feature flags (admin only) |
+| `PATCH`, `DELETE` | `/admin/flags/{flag_id}` | Change or delete a feature flag (admin only) |
+| `GET`, `POST` | `/notebooks` | List or create notebooks |
+| `GET`, `PATCH`, `DELETE` | `/notebooks/{notebook_id}` | Read, rename or delete a notebook |
+| `GET`, `POST` | `/notebooks/{notebook_id}/sources` | List videos or add a YouTube link |
+| `GET`, `DELETE` | `/notebooks/{notebook_id}/sources/{source_id}` | Check or remove a video |
+| `POST` | `/notebooks/{notebook_id}/sources/{source_id}/retry` | Retry a failed or stuck video |
+| `POST` | `/notebooks/{notebook_id}/chat` | Stream an answer from the selected videos |
+
+When `ENVIRONMENT=development`, interactive docs are at `/docs` (Swagger UI) and `/redoc`.
+
+### Ask a YouTube video a question
+
+1. Create a notebook with `POST /notebooks`.
+2. Add a video that has captions with `POST /notebooks/{notebook_id}/sources` and the body `{"url": "https://youtu.be/aircAruvnKk"}`.
+3. Call `GET` on the same path until the video's `status` is `ready`.
+4. Send the question to `POST /notebooks/{notebook_id}/chat`:
+
+```json
+{
+  "model": "openrouter/free",
+  "source_ids": ["SOURCE_ID"],
+  "messages": [{"role": "user", "content": "What is a neuron in this video?"}]
+}
+```
+
+The response is a stream of JSON lines. The first line lists the sources with timestamped links, and the next lines contain the answer.
 
 ## Running Tests
 
@@ -133,6 +181,11 @@ uv run python -m unittest discover -s tests
 - [App Entrypoint](concepts/APP_MAIN_ENTRYPOINT.md)
 - [Database Setup](concepts/database.md)
 - [Database & Dependency Injection](concepts/database-and-dependency-injection.md)
+- [Alembic Migration Flow](concepts/alembic-migration-flow.md)
+- [CORS](concepts/cors.md)
+- [Security Headers](concepts/security-headers.md)
 - [Authentication Strategies](concepts/authentication-strategies.md)
 - [Authentication Implementation Guide](concepts/authentication-implementation-guide.md)
+- [AI Chat Implementation Guide](concepts/ai-chat-implementation-guide.md)
+- [Admin Dashboard Implementation Guide](concepts/admin-dashboard-implementation-guide.md)
 - [YouTube Notebook Implementation Guide](concepts/youtube-notebook-implementation-guide.md)

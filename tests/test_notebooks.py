@@ -19,10 +19,11 @@ from app.core.ai_models import EMBEDDING_DIMENSIONS, MAX_SOURCES_PER_QUESTION
 from app.models.auth import User
 from app.models.notebook import Notebook
 from app.schemas.notebook import NotebookChatRequest, NotebookCreate, SourceCreate
-from app.services import embedding_service, youtube_service
+from app.services import embedding_service, ingestion_service, youtube_service
 from app.services.chunking_service import chunk_transcript
 from app.services.youtube_service import (
     Snippet,
+    Transcript,
     YouTubeError,
     extract_video_id,
     fetch_title,
@@ -380,6 +381,77 @@ class TestEmbeddingService(unittest.TestCase):
             )
         self.assertEqual(load.call_count, 1)
         self.assertEqual(len({id(model) for model in models}), 1)
+
+
+class TestIngestSource(unittest.TestCase):
+    """The database helpers are replaced; they need a real Postgres."""
+
+    def setUp(self) -> None:
+        self.source_id = uuid.uuid4()
+        self.claim = self._patch(ingestion_service, "_claim")
+        self.save_result = self._patch(ingestion_service, "_save_result")
+        self.mark_failed = self._patch(ingestion_service, "_mark_failed")
+        self.fetch_transcript = self._patch(youtube_service, "fetch_transcript")
+        self.embed = self._patch(embedding_service, "embed_passages")
+        self._patch(youtube_service, "fetch_title").return_value = "Real title"
+        self.claim.return_value = VIDEO_ID
+        self.fetch_transcript.return_value = Transcript(
+            "en", [Snippet("Neurons hold numbers.", 0.0, 2.0)]
+        )
+        self.embed.return_value = [[0.1] * EMBEDDING_DIMENSIONS]
+
+    def _patch(self, target: object, name: str) -> MagicMock:
+        patcher = patch.object(target, name)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def _ingest(self) -> None:
+        ingestion_service.ingest_source(self.source_id, MagicMock())
+
+    def test_saves_the_title_language_chunks_and_vectors(self) -> None:
+        self._ingest()
+        source_id, title, language, chunks, vectors = self.save_result.call_args.args
+        self.assertEqual(
+            (source_id, title, language), (self.source_id, "Real title", "en")
+        )
+        self.assertEqual([c.text for c in chunks], ["Neurons hold numbers."])
+        self.assertEqual(vectors, self.embed.return_value)
+        self.mark_failed.assert_not_called()
+
+    def test_youtube_errors_are_shown_to_the_user(self) -> None:
+        self.fetch_transcript.side_effect = YouTubeError("This video has no captions.")
+        self._ingest()
+        self.mark_failed.assert_called_once_with(
+            self.source_id, "This video has no captions."
+        )
+        self.save_result.assert_not_called()
+
+    def test_captions_without_words_fail(self) -> None:
+        self.fetch_transcript.return_value = Transcript("en", [Snippet(" ", 0.0, 1.0)])
+        self._ingest()
+        self.mark_failed.assert_called_once_with(
+            self.source_id, "This video's captions are empty."
+        )
+        self.save_result.assert_not_called()
+
+    def test_unexpected_errors_are_logged_but_hidden_from_the_user(self) -> None:
+        for step in (self.fetch_transcript, self.embed, self.save_result):
+            with self.subTest(step=step):
+                self.mark_failed.reset_mock()
+                step.side_effect = RuntimeError("secret detail")
+                with self.assertLogs(ingestion_service.logger, "ERROR") as logs:
+                    self._ingest()
+                step.side_effect = None
+                self.assertIn("secret detail", logs.output[0])
+                (_, message), _ = self.mark_failed.call_args
+                self.assertNotIn("secret", message)
+
+    def test_a_source_another_task_claimed_is_left_alone(self) -> None:
+        self.claim.return_value = None
+        self._ingest()
+        self.fetch_transcript.assert_not_called()
+        self.save_result.assert_not_called()
+        self.mark_failed.assert_not_called()
 
 
 if __name__ == "__main__":

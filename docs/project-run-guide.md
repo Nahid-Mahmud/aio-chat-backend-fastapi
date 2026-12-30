@@ -85,7 +85,7 @@ uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-server-hea
 
 In [`docker-compose.yml`](../docker-compose.yml):
 
-- **`db`** runs PostgreSQL 16 (`postgres:16-alpine`) with a `pg_isready` healthcheck and persistent `postgres_data` volume.
+- **`db`** runs PostgreSQL 16 with pgvector (`pgvector/pgvector:1.0.0-pg16-bookworm`) with a `pg_isready` healthcheck and persistent `postgres_pgvector_data` volume.
 - **`api`** waits for `db` to be healthy, runs `uv run --no-sync alembic upgrade head`, then starts `fastapi dev` when `ENVIRONMENT=development` or `fastapi run` otherwise. It overrides `DATABASE_URL` to connect to `db:5432`.
 - **`adminer`** (optional database UI) belongs to the `dev` profile and binds to `127.0.0.1:${ADMINER_PORT:-8080}`.
 
@@ -123,7 +123,7 @@ docker compose exec db psql -U postgres -d aio_chat
 # Stop containers (keeps database data volume)
 docker compose down
 
-# Stop containers AND delete the postgres_data volume (DESTRUCTIVE: wipes local DB)
+# Stop containers AND delete the named volumes (DESTRUCTIVE: wipes local DB and the model cache)
 docker compose down -v
 ```
 

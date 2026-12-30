@@ -6,10 +6,14 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.ai_models import MAX_SOURCES_PER_NOTEBOOK, STALE_INGESTION_MINUTES
+from app.core.ai_models import (
+    MAX_SOURCES_PER_NOTEBOOK,
+    MAX_SOURCES_PER_QUESTION,
+    STALE_INGESTION_MINUTES,
+)
 from app.models.auth import User
 from app.models.notebook import NotebookSource
-from app.schemas.notebook import SourceCreate
+from app.schemas.notebook import SourceCreate, SourceUpdate
 from app.services import notebook_service, youtube_service
 from app.services.youtube_service import YouTubeError
 
@@ -78,6 +82,41 @@ def get_source(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Source not found"
         )
+    return source
+
+
+def has_selection_room(db: Session, notebook_id: uuid.UUID) -> bool:
+    count = db.scalar(
+        select(func.count(NotebookSource.id)).where(
+            NotebookSource.notebook_id == notebook_id,
+            NotebookSource.is_selected.is_(True),
+        )
+    )
+    return (count or 0) < MAX_SOURCES_PER_QUESTION
+
+
+def update_source(
+    db: Session,
+    user: User,
+    notebook_id: uuid.UUID,
+    source_id: uuid.UUID,
+    payload: SourceUpdate,
+) -> NotebookSource:
+    source = get_source(db, user, notebook_id, source_id)
+    if payload.is_selected and not source.is_selected:
+        if source.status != "ready":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only ready sources can be selected",
+            )
+        if not has_selection_room(db, source.notebook_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"At most {MAX_SOURCES_PER_QUESTION} sources can be selected",
+            )
+    source.is_selected = payload.is_selected
+    db.commit()
+    db.refresh(source)
     return source
 
 

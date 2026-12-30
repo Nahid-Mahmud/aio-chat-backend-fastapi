@@ -13,6 +13,7 @@ from app.schemas.notebook import (
     NotebookUpdate,
     SourceCreate,
     SourceRead,
+    SourceUpdate,
 )
 from app.services import (
     chat_service,
@@ -94,6 +95,17 @@ def get_source(
     current_user: CurrentUserDep,
 ) -> SourceRead:
     return source_service.get_source(db, current_user, notebook_id, source_id)
+
+
+@router.patch("/{notebook_id}/sources/{source_id}", response_model=SourceRead)
+def update_source(
+    notebook_id: uuid.UUID,
+    source_id: uuid.UUID,
+    payload: SourceUpdate,
+    db: DbDep,
+    current_user: CurrentUserDep,
+) -> SourceRead:
+    return source_service.update_source(db, current_user, notebook_id, source_id, payload)
 
 
 @router.post(

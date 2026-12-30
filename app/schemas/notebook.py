@@ -35,6 +35,10 @@ class SourceCreate(BaseModel):
     url: str = Field(min_length=1, max_length=500)
 
 
+class SourceUpdate(BaseModel):
+    is_selected: bool
+
+
 class SourceRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -46,6 +50,7 @@ class SourceRead(BaseModel):
     language_code: str | None
     status: SourceStatus
     error_message: str | None
+    is_selected: bool
     created_at: datetime
     updated_at: datetime
 

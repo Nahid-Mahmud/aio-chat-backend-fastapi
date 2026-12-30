@@ -140,6 +140,8 @@ class FakeNotebookSession(FakeContextSession):
         if isinstance(obj, Notebook | NotebookSource) and obj.created_at is None:
             obj.created_at = datetime.now(UTC)
             obj.updated_at = obj.updated_at or obj.created_at
+        if isinstance(obj, NotebookSource) and obj.is_selected is None:
+            obj.is_selected = False
 
     def commit(self) -> None:
         saved = {(s.notebook_id, s.video_id) for s in self.tables[NotebookSource]}
@@ -518,6 +520,7 @@ class TestSourceRoutes(NotebookRoutesTestCase):
         video_id: str = VIDEO_ID,
         status: str = "ready",
         minutes_old: int = 0,
+        is_selected: bool = False,
     ) -> NotebookSource:
         source = NotebookSource(
             notebook_id=notebook.id,
@@ -527,6 +530,7 @@ class TestSourceRoutes(NotebookRoutesTestCase):
             status=status,
             error_message="Old error" if status == "failed" else None,
             updated_at=datetime.now(UTC) - timedelta(minutes=minutes_old),
+            is_selected=is_selected,
         )
         self.db.add(source)
         self.db.commit()
@@ -568,6 +572,38 @@ class TestSourceRoutes(NotebookRoutesTestCase):
         self._seed_source(self._seed(self.user_a, "Other"))
         response = self.client.get(self.sources_url)
         self.assertEqual([s["id"] for s in response.json()], [str(mine.id)])
+
+    def _select(self, source: NotebookSource, is_selected: bool):
+        return self.client.patch(
+            f"{self.sources_url}/{source.id}", json={"is_selected": is_selected}
+        )
+
+    def test_selection_is_saved_and_listed(self) -> None:
+        source = self._seed_source(self.notebook, is_selected=True)
+        for is_selected in (False, True):
+            with self.subTest(is_selected=is_selected):
+                response = self._select(source, is_selected)
+                self.assertEqual(response.status_code, 200)
+                listed = self.client.get(self.sources_url).json()
+                self.assertEqual([s["is_selected"] for s in listed], [is_selected])
+
+    def test_only_ready_sources_can_be_selected(self) -> None:
+        for number, status in enumerate(("pending", "processing", "failed")):
+            with self.subTest(status=status):
+                source = self._seed_source(self.notebook, f"video{number:06d}", status)
+                self.assertEqual(self._select(source, True).status_code, 409)
+                self.assertFalse(source.is_selected)
+
+    def test_selection_is_limited_per_notebook(self) -> None:
+        selected = [
+            self._seed_source(self.notebook, f"video{i:06d}", is_selected=True)
+            for i in range(MAX_SOURCES_PER_QUESTION)
+        ]
+        extra = self._seed_source(self.notebook)
+        self.assertEqual(self._select(extra, True).status_code, 409)
+        self.assertEqual(self._select(selected[0], True).status_code, 200)
+        self.assertEqual(self._select(selected[0], False).status_code, 200)
+        self.assertEqual(self._select(extra, True).status_code, 200)
 
     def test_only_failed_or_stuck_sources_can_be_retried(self) -> None:
         stuck = STALE_INGESTION_MINUTES + 1
@@ -619,12 +655,14 @@ class TestSourceRoutes(NotebookRoutesTestCase):
             for method, url in (
                 ("GET", f"{base}/{source.id}"),
                 ("POST", f"{base}/{source.id}/retry"),
+                ("PATCH", f"{base}/{source.id}"),
                 ("DELETE", f"{base}/{source.id}"),
             ):
                 with self.subTest(method=method, own=notebook is self.notebook):
-                    self.assertEqual(
-                        self.client.request(method, url).status_code, 404
+                    response = self.client.request(
+                        method, url, json={"is_selected": False}
                     )
+                    self.assertEqual(response.status_code, 404)
         base = f"{self.URL}/{private.id}/sources"
         self.assertEqual(self.client.get(base).status_code, 404)
         self.assertEqual(
@@ -644,6 +682,7 @@ class TestSourceRoutes(NotebookRoutesTestCase):
             ("POST", self.sources_url),
             ("GET", one),
             ("POST", f"{one}/retry"),
+            ("PATCH", one),
             ("DELETE", one),
         ):
             with self.subTest(method=method, url=url):

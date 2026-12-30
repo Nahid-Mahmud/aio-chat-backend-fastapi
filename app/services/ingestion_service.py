@@ -6,7 +6,12 @@ from sqlalchemy import delete, update
 from app.core.config import Settings
 from app.core.database import SessionLocal
 from app.models.notebook import NotebookSource, SourceChunk
-from app.services import chunking_service, embedding_service, youtube_service
+from app.services import (
+    chunking_service,
+    embedding_service,
+    source_service,
+    youtube_service,
+)
 from app.services.chunking_service import Chunk
 from app.services.youtube_service import YouTubeError
 
@@ -62,6 +67,7 @@ def _save_result(
         source.title = title
         source.language_code = language_code
         source.status = "ready"
+        source.is_selected = source_service.has_selection_room(db, source.notebook_id)
         source.error_message = None
         db.commit()
 

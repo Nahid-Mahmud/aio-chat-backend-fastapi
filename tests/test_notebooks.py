@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import requests
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from youtube_transcript_api import (
@@ -24,8 +25,18 @@ from app.core.ai_models import (
 )
 from app.models.auth import User
 from app.models.notebook import Notebook, NotebookSource
-from app.schemas.notebook import NotebookChatRequest, NotebookCreate, SourceCreate
-from app.services import embedding_service, ingestion_service, youtube_service
+from app.schemas.notebook import (
+    NotebookChatMessage,
+    NotebookChatRequest,
+    NotebookCreate,
+    SourceCreate,
+)
+from app.services import (
+    embedding_service,
+    ingestion_service,
+    retrieval_service,
+    youtube_service,
+)
 from app.services.chunking_service import chunk_transcript
 from app.services.youtube_service import (
     Snippet,
@@ -634,6 +645,80 @@ class TestSourceRoutes(NotebookRoutesTestCase):
                 )
                 self.assertEqual(response.status_code, 401)
         self.assertEqual(self.db.tables[NotebookSource], [source])
+
+
+class TestRetrieval(unittest.TestCase):
+    """The vector search itself needs a real Postgres."""
+
+    def setUp(self) -> None:
+        self.notebook = Notebook(id=uuid.uuid4())
+        self.ready = NotebookSource(id=uuid.uuid4(), status="ready")
+        self.question = [NotebookChatMessage(role="user", content="What is a neuron?")]
+
+    def _db_returning(self, *sources: NotebookSource) -> MagicMock:
+        db = MagicMock()
+        db.scalars.return_value.all.return_value = list(sources)
+        return db
+
+    def test_every_selected_source_must_exist_and_be_ready(self) -> None:
+        processing = NotebookSource(id=uuid.uuid4(), status="processing")
+        for found, expected in (
+            ([self.ready], 404),
+            ([self.ready, processing], 409),
+        ):
+            with self.subTest(expected=expected):
+                with self.assertRaises(HTTPException) as caught:
+                    retrieval_service.get_ready_sources(
+                        self._db_returning(*found),
+                        self.notebook,
+                        [self.ready.id, processing.id],
+                    )
+                self.assertEqual(caught.exception.status_code, expected)
+
+    def test_selecting_a_source_twice_is_allowed(self) -> None:
+        sources = retrieval_service.get_ready_sources(
+            self._db_returning(self.ready), self.notebook, [self.ready.id] * 2
+        )
+        self.assertEqual(sources, [self.ready])
+
+    def test_search_query_is_the_last_two_questions_newest_first(self) -> None:
+        def message(role: str, content: str) -> NotebookChatMessage:
+            return NotebookChatMessage(role=role, content=content)
+
+        history = [
+            message("user", "Who made this?"),
+            message("assistant", "Grant."),
+            message("user", " What is a neuron? "),
+            message("assistant", "It holds a number."),
+            message("user", "Why?"),
+        ]
+        self.assertEqual(
+            retrieval_service.build_search_query(history), "Why?\nWhat is a neuron?"
+        )
+
+    def test_short_transcripts_are_used_whole_and_long_ones_are_searched(self) -> None:
+        db = self._db_returning(self.ready)
+        vector = [0.1] * EMBEDDING_DIMENSIONS
+        with (
+            patch.object(retrieval_service, "load_all_chunks") as load_all,
+            patch.object(retrieval_service, "search_chunks") as search,
+            patch.object(
+                embedding_service, "embed_query", return_value=vector
+            ) as embed,
+        ):
+
+            def retrieve() -> object:
+                return retrieval_service.retrieve(
+                    db, self.notebook, [self.ready.id], self.question
+                )
+
+            self.assertIs(retrieve(), load_all.return_value)
+            embed.assert_not_called()
+
+            load_all.return_value = None
+            self.assertIs(retrieve(), search.return_value)
+            embed.assert_called_once_with("What is a neuron?")
+            search.assert_called_once_with(db, [self.ready.id], vector)
 
 
 if __name__ == "__main__":

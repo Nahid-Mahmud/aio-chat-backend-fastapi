@@ -1,6 +1,9 @@
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+UserRole = Literal["user", "admin"]
 
 
 class RegisterRequest(BaseModel):
@@ -27,3 +30,4 @@ class UserRead(BaseModel):
     avatar_url: str | None
     email_verified: bool
     is_active: bool
+    role: UserRole

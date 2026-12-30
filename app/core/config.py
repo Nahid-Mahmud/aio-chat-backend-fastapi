@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     openrouter_site_url: str = "http://localhost:3000"
     openrouter_app_title: str = "Personal Chatbot"
 
+    admin_email: str | None = None
+    admin_password: str | None = None
+    admin_full_name: str | None = None
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> list[str]:

@@ -84,6 +84,8 @@ class FakeSession:
                 obj.email_verified = False
             if obj.is_active is None:
                 obj.is_active = True
+            if obj.role is None:
+                obj.role = "user"
             if obj.token_version is None:
                 obj.token_version = 1
 
@@ -494,6 +496,7 @@ class TestReadMeAndAccessToken(AuthTestCase):
                 "avatar_url": None,
                 "email_verified": False,
                 "is_active": True,
+                "role": "user",
             },
         )
 

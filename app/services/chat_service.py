@@ -108,6 +108,14 @@ def _extract_api_error_message(exc: openai.APIError, fallback: str) -> str:
     return exc.message or fallback
 
 
+def _require_api_key(settings: Settings) -> None:
+    if not settings.openrouter_api_key:
+        raise OpenRouterProxyError(
+            "Server OpenRouter API key is not configured (OPENROUTER_API_KEY).",
+            status_code=500,
+        )
+
+
 def _raise_api_status_error(exc: openai.APIStatusError) -> None:
     message = _extract_api_error_message(
         exc, f"OpenRouter request failed with status {exc.status_code}"
@@ -122,11 +130,7 @@ async def open_openrouter_stream(
     messages: list[dict[str, Any]],
     reasoning: dict[str, bool | str | int],
 ) -> AsyncStream[ChatCompletionChunk]:
-    if not settings.openrouter_api_key:
-        raise OpenRouterProxyError(
-            "Server OpenRouter API key is not configured (OPENROUTER_API_KEY).",
-            status_code=500,
-        )
+    _require_api_key(settings)
 
     try:
         return await client.chat.completions.create(
@@ -190,11 +194,7 @@ async def generate_chat_title(
     assistant_message: str = "",
     attachment_names: list[str] | None = None,
 ) -> str:
-    if not settings.openrouter_api_key:
-        raise OpenRouterProxyError(
-            "Server OpenRouter API key is not configured (OPENROUTER_API_KEY).",
-            status_code=500,
-        )
+    _require_api_key(settings)
 
     parts: list[str] = []
     if attachment_names:

@@ -1,6 +1,7 @@
 import uuid
 
 from fastapi import HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -55,6 +56,16 @@ def list_users(
     )
 
 
+def _reject_null_fields(payload: BaseModel, fields: tuple[str, ...]) -> None:
+    model_fields_set = payload.model_fields_set
+    for field in fields:
+        if field in model_fields_set and getattr(payload, field) is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{field} cannot be null",
+            )
+
+
 def update_user(
     db: Session,
     admin_user: User,
@@ -68,13 +79,7 @@ def update_user(
             detail="User not found",
         )
 
-    fields = payload.model_fields_set
-    for field in ("is_active", "role"):
-        if field in fields and getattr(payload, field) is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{field} cannot be null",
-            )
+    _reject_null_fields(payload, ("is_active", "role"))
 
     if target.id == admin_user.id and payload.is_active is False:
         raise HTTPException(
@@ -87,24 +92,26 @@ def update_user(
             detail="Cannot remove your own admin role",
         )
 
-    if target.role == "admin" and target.is_active:
-        demoting = payload.role == "user"
-        deactivating = payload.is_active is False
-        if demoting or deactivating:
-            active_admins = (
-                db.scalar(
-                    select(func.count(User.id)).where(
-                        User.role == "admin",
-                        User.is_active.is_(True),
-                    )
+    removing_active_admin = (
+        target.role == "admin"
+        and target.is_active
+        and (payload.role == "user" or payload.is_active is False)
+    )
+    if removing_active_admin:
+        active_admins = (
+            db.scalar(
+                select(func.count(User.id)).where(
+                    User.role == "admin",
+                    User.is_active.is_(True),
                 )
-                or 0
             )
-            if active_admins <= 1:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Cannot remove or deactivate the last active admin",
-                )
+            or 0
+        )
+        if active_admins <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot remove or deactivate the last active admin",
+            )
 
     was_active = target.is_active
     if payload.is_active is not None:
@@ -166,18 +173,11 @@ def update_flag(
     payload: FeatureFlagUpdate,
 ) -> FeatureFlag:
     flag = _get_flag(db, flag_id)
-
-    fields = payload.model_fields_set
-    for field in ("name", "enabled"):
-        if field in fields and getattr(payload, field) is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{field} cannot be null",
-            )
+    _reject_null_fields(payload, ("name", "enabled"))
 
     if payload.name is not None:
         flag.name = payload.name
-    if "description" in fields:
+    if "description" in payload.model_fields_set:
         flag.description = payload.description
     if payload.enabled is not None:
         flag.enabled = payload.enabled

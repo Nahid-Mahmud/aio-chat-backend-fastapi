@@ -2,12 +2,13 @@ import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import requests
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from youtube_transcript_api import (
     IpBlocked,
     TranscriptsDisabled,
@@ -15,9 +16,14 @@ from youtube_transcript_api import (
     YouTubeTranscriptApi,
 )
 
-from app.core.ai_models import EMBEDDING_DIMENSIONS, MAX_SOURCES_PER_QUESTION
+from app.core.ai_models import (
+    EMBEDDING_DIMENSIONS,
+    MAX_SOURCES_PER_NOTEBOOK,
+    MAX_SOURCES_PER_QUESTION,
+    STALE_INGESTION_MINUTES,
+)
 from app.models.auth import User
-from app.models.notebook import Notebook
+from app.models.notebook import Notebook, NotebookSource
 from app.schemas.notebook import NotebookChatRequest, NotebookCreate, SourceCreate
 from app.services import embedding_service, ingestion_service, youtube_service
 from app.services.chunking_service import chunk_transcript
@@ -29,7 +35,11 @@ from app.services.youtube_service import (
     fetch_title,
     fetch_transcript,
 )
-from tests.test_contexts import ContextsTestCase, FakeContextSession
+from tests.test_contexts import (
+    ContextsTestCase,
+    FakeContextSession,
+    _matches_clause,
+)
 
 
 class TestNotebookSchemas(unittest.TestCase):
@@ -105,14 +115,33 @@ class FakeNotebookSession(FakeContextSession):
     def __init__(self) -> None:
         super().__init__()
         self.tables[Notebook] = []
+        self.tables[NotebookSource] = []
 
     def _apply_defaults(self, obj: object) -> None:
         super()._apply_defaults(obj)
-        if isinstance(obj, Notebook) and obj.created_at is None:
-            obj.created_at = obj.updated_at = datetime.now(UTC)
+        if isinstance(obj, Notebook | NotebookSource) and obj.created_at is None:
+            obj.created_at = datetime.now(UTC)
+            obj.updated_at = obj.updated_at or obj.created_at
+
+    def commit(self) -> None:
+        saved = {(s.notebook_id, s.video_id) for s in self.tables[NotebookSource]}
+        for obj in self._pending:
+            if (
+                isinstance(obj, NotebookSource)
+                and (obj.notebook_id, obj.video_id) in saved
+            ):
+                raise IntegrityError("INSERT", {}, Exception("uq_source_notebook_video"))
+        super().commit()
+
+    def scalar(self, stmt) -> int:
+        """Only supports counting sources."""
+        return sum(
+            all(_matches_clause(source, clause) for clause in stmt._where_criteria)
+            for source in self.tables[NotebookSource]
+        )
 
 
-class TestNotebookRoutes(ContextsTestCase):
+class NotebookRoutesTestCase(ContextsTestCase):
     URL = "/api/v1/notebooks"
 
     def setUp(self) -> None:
@@ -129,6 +158,8 @@ class TestNotebookRoutes(ContextsTestCase):
         self.db.commit()
         return notebook
 
+
+class TestNotebookRoutes(NotebookRoutesTestCase):
     def test_all_routes_require_login(self) -> None:
         notebook = self._seed(self.user_a, "Mine")
         self.client.cookies.clear()
@@ -452,6 +483,157 @@ class TestIngestSource(unittest.TestCase):
         self.fetch_transcript.assert_not_called()
         self.save_result.assert_not_called()
         self.mark_failed.assert_not_called()
+
+
+class TestSourceRoutes(NotebookRoutesTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = patch.object(ingestion_service, "ingest_source")
+        self.ingest = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.notebook = self._seed(self.user_a, "Mine")
+        self.sources_url = f"{self.URL}/{self.notebook.id}/sources"
+
+    def _seed_source(
+        self,
+        notebook: Notebook,
+        video_id: str = VIDEO_ID,
+        status: str = "ready",
+        minutes_old: int = 0,
+    ) -> NotebookSource:
+        source = NotebookSource(
+            notebook_id=notebook.id,
+            video_id=video_id,
+            url="u",
+            title="T",
+            status=status,
+            error_message="Old error" if status == "failed" else None,
+            updated_at=datetime.now(UTC) - timedelta(minutes=minutes_old),
+        )
+        self.db.add(source)
+        self.db.commit()
+        return source
+
+    def _add(self, url: str):
+        return self.client.post(self.sources_url, json={"url": url})
+
+    def test_adding_a_video_saves_it_and_starts_processing(self) -> None:
+        response = self._add(f"https://youtu.be/{VIDEO_ID}?si=tracking")
+        self.assertEqual(response.status_code, 202)
+        body = response.json()
+        self.assertEqual(body["status"], "pending")
+        self.assertEqual(body["url"], f"https://www.youtube.com/watch?v={VIDEO_ID}")
+        self.ingest.assert_called_once_with(uuid.UUID(body["id"]), self.settings)
+
+    def test_refused_videos_are_not_saved_or_processed(self) -> None:
+        self._seed_source(self.notebook)
+        for url, expected in (
+            (f"https://evil.com/watch?v={VIDEO_ID}", 422),
+            (f"https://youtu.be/{VIDEO_ID}", 409),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(self._add(url).status_code, expected)
+        self.assertEqual(len(self.db.tables[NotebookSource]), 1)
+        self.ingest.assert_not_called()
+
+    def test_a_notebook_has_a_source_limit(self) -> None:
+        for i in range(MAX_SOURCES_PER_NOTEBOOK - 1):
+            self._seed_source(self.notebook, video_id=f"video{i:06d}")
+        self.assertEqual(self._add(f"youtu.be/{VIDEO_ID}").status_code, 202)
+        self.assertEqual(self._add("youtu.be/aaaaaaaaaaa").status_code, 400)
+        self.assertEqual(
+            len(self.db.tables[NotebookSource]), MAX_SOURCES_PER_NOTEBOOK
+        )
+
+    def test_list_shows_only_this_notebooks_sources(self) -> None:
+        mine = self._seed_source(self.notebook)
+        self._seed_source(self._seed(self.user_a, "Other"))
+        response = self.client.get(self.sources_url)
+        self.assertEqual([s["id"] for s in response.json()], [str(mine.id)])
+
+    def test_only_failed_or_stuck_sources_can_be_retried(self) -> None:
+        stuck = STALE_INGESTION_MINUTES + 1
+        recent = STALE_INGESTION_MINUTES - 1
+        for number, (status, minutes_old, expected) in enumerate(
+            (
+                ("failed", 0, 202),
+                ("processing", stuck, 202),
+                ("pending", stuck, 202),
+                ("processing", recent, 409),
+                ("pending", recent, 409),
+                ("ready", stuck, 409),
+            )
+        ):
+            with self.subTest(status=status, minutes_old=minutes_old):
+                self.ingest.reset_mock()
+                source = self._seed_source(
+                    self.notebook, f"video{number:06d}", status, minutes_old
+                )
+                response = self.client.post(f"{self.sources_url}/{source.id}/retry")
+                self.assertEqual(response.status_code, expected)
+                if expected == 202:
+                    self.assertEqual(source.status, "pending")
+                    self.assertIsNone(source.error_message)
+                    self.ingest.assert_called_once_with(source.id, self.settings)
+                else:
+                    self.assertEqual(source.status, status)
+                    self.ingest.assert_not_called()
+
+    def test_a_retried_source_cannot_be_retried_again_at_once(self) -> None:
+        source = self._seed_source(
+            self.notebook, status="pending", minutes_old=STALE_INGESTION_MINUTES + 1
+        )
+        url = f"{self.sources_url}/{source.id}/retry"
+        self.assertEqual(self.client.post(url).status_code, 202)
+        self.assertEqual(self.client.post(url).status_code, 409)
+
+    def test_owner_can_read_and_delete_a_source(self) -> None:
+        url = f"{self.sources_url}/{self._seed_source(self.notebook).id}"
+        self.assertEqual(self.client.get(url).json()["video_id"], VIDEO_ID)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_sources_of_other_notebooks_look_missing_and_are_unchanged(self) -> None:
+        private = self._seed(self.user_b, "Private")
+        source = self._seed_source(private, status="failed")
+        for notebook in (private, self.notebook):
+            base = f"{self.URL}/{notebook.id}/sources"
+            for method, url in (
+                ("GET", f"{base}/{source.id}"),
+                ("POST", f"{base}/{source.id}/retry"),
+                ("DELETE", f"{base}/{source.id}"),
+            ):
+                with self.subTest(method=method, own=notebook is self.notebook):
+                    self.assertEqual(
+                        self.client.request(method, url).status_code, 404
+                    )
+        base = f"{self.URL}/{private.id}/sources"
+        self.assertEqual(self.client.get(base).status_code, 404)
+        self.assertEqual(
+            self.client.post(base, json={"url": "youtu.be/aaaaaaaaaaa"}).status_code,
+            404,
+        )
+        self.assertEqual(self.db.tables[NotebookSource], [source])
+        self.assertEqual(source.status, "failed")
+        self.ingest.assert_not_called()
+
+    def test_all_routes_require_login(self) -> None:
+        source = self._seed_source(self.notebook, status="failed")
+        self.client.cookies.clear()
+        one = f"{self.sources_url}/{source.id}"
+        for method, url in (
+            ("GET", self.sources_url),
+            ("POST", self.sources_url),
+            ("GET", one),
+            ("POST", f"{one}/retry"),
+            ("DELETE", one),
+        ):
+            with self.subTest(method=method, url=url):
+                response = self.client.request(
+                    method, url, json={"url": "youtu.be/aaaaaaaaaaa"}
+                )
+                self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.db.tables[NotebookSource], [source])
 
 
 if __name__ == "__main__":

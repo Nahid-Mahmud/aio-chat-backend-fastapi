@@ -1,8 +1,10 @@
 import uuid
+from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, BackgroundTasks, status
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.dependencies import CurrentUserDep, DbDep, SettingsDep
 from app.core.ai_models import ALLOWED_MODELS
@@ -20,6 +22,7 @@ from app.services import (
     ingestion_service,
     notebook_chat_service,
     notebook_service,
+    source_events,
     source_service,
 )
 
@@ -87,6 +90,28 @@ def list_sources(
     return source_service.list_sources(db, current_user, notebook_id)
 
 
+def check_notebook_access(
+    notebook_id: uuid.UUID, db: DbDep, current_user: CurrentUserDep
+) -> None:
+    notebook_service.get_notebook(db, current_user, notebook_id)
+    db.close()  # release pool connection; stream holds no DB work
+
+
+# Keep above "/{source_id}", or "events" parses as a UUID (422).
+@router.get(
+    "/{notebook_id}/sources/events",
+    response_class=EventSourceResponse,
+    dependencies=[Depends(check_notebook_access)],
+)
+async def stream_source_events(
+    notebook_id: uuid.UUID,
+) -> AsyncIterator[ServerSentEvent]:
+    async for _ in source_events.stream_changes(notebook_id):
+        yield ServerSentEvent(
+            event="sources_changed", data={"notebook_id": str(notebook_id)}
+        )
+
+
 @router.get("/{notebook_id}/sources/{source_id}", response_model=SourceRead)
 def get_source(
     notebook_id: uuid.UUID,
@@ -105,7 +130,9 @@ def update_source(
     db: DbDep,
     current_user: CurrentUserDep,
 ) -> SourceRead:
-    return source_service.update_source(db, current_user, notebook_id, source_id, payload)
+    return source_service.update_source(
+        db, current_user, notebook_id, source_id, payload
+    )
 
 
 @router.post(

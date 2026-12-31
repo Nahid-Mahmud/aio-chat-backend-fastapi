@@ -125,6 +125,7 @@ def _chunk_page_lines(
     chunks: list[PdfChunk] = []
     current: list[PdfLine] = []
     current_len = 0
+    overlap_count = 0
     idx = start_index
 
     def flush() -> None:
@@ -132,7 +133,8 @@ def _chunk_page_lines(
         if not current:
             return
         text = " ".join(item.text for item in current).strip()
-        rects = _merge_line_rects([item.rect for item in current])
+        highlight_lines = current[overlap_count:] or current
+        rects = _merge_line_rects([item.rect for item in highlight_lines])
         if text:
             chunks.append(
                 PdfChunk(
@@ -152,6 +154,7 @@ def _chunk_page_lines(
                 current[-PDF_CHUNK_OVERLAP_LINES:] if PDF_CHUNK_OVERLAP_LINES else []
             )
             current = list(overlap)
+            overlap_count = len(overlap)
             current_len = sum(len(item.text) for item in current) + max(
                 0, len(current) - 1
             )

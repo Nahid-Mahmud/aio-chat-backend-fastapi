@@ -14,10 +14,13 @@ from app.services import embedding_service
 @dataclass(frozen=True)
 class RetrievedChunk:
     source_id: uuid.UUID
-    video_id: str
+    source_type: str
+    video_id: str | None
     title: str
     text: str
-    start_seconds: float
+    start_seconds: float | None
+    page_number: int | None
+    highlights: list[dict[str, int | float]] | None
 
 
 def get_ready_sources(
@@ -72,10 +75,13 @@ def load_all_chunks(
 def _to_retrieved(chunk: SourceChunk, source: NotebookSource) -> RetrievedChunk:
     return RetrievedChunk(
         source_id=source.id,
+        source_type=source.source_type,
         video_id=source.video_id,
         title=source.title,
         text=chunk.text,
         start_seconds=chunk.start_seconds,
+        page_number=chunk.page_number,
+        highlights=chunk.highlights,
     )
 
 

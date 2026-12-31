@@ -75,3 +75,7 @@ logs/
 Thumbs.db
 
 plan
+
+# AI agent tooling
+.agents/
+.claude/

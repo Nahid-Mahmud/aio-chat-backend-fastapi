@@ -16,7 +16,7 @@ from sqlalchemy import (
     false,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.ai_models import EMBEDDING_DIMENSIONS
@@ -62,6 +62,10 @@ class NotebookSource(Base):
     __table_args__ = (
         UniqueConstraint("notebook_id", "video_id", name="uq_source_notebook_video"),
         CheckConstraint(
+            "source_type IN ('youtube', 'pdf')",
+            name="ck_source_type",
+        ),
+        CheckConstraint(
             "status IN ('pending', 'processing', 'ready', 'failed')",
             name="ck_source_status",
         ),
@@ -75,8 +79,15 @@ class NotebookSource(Base):
         ForeignKey("notebooks.id", ondelete="CASCADE"),
         nullable=False,
     )
-    video_id: Mapped[str] = mapped_column(String(11), nullable=False)
-    url: Mapped[str] = mapped_column(String(500), nullable=False)
+    source_type: Mapped[str] = mapped_column(
+        String(16), default="youtube", server_default="youtube", nullable=False
+    )
+    video_id: Mapped[str | None] = mapped_column(String(11), nullable=True)
+    url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    storage_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     language_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
     status: Mapped[str] = mapped_column(
@@ -120,8 +131,10 @@ class SourceChunk(Base):
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    start_seconds: Mapped[float] = mapped_column(Float, nullable=False)
-    end_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    start_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    end_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    highlights: Mapped[list[dict] | None] = mapped_column(JSONB, nullable=True)
     embedding: Mapped[list[float]] = mapped_column(
         VECTOR(EMBEDDING_DIMENSIONS), nullable=False
     )

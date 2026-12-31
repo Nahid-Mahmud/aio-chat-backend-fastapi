@@ -9,6 +9,7 @@ from app.models.notebook import NotebookSource, SourceChunk
 from app.services import (
     chunking_service,
     embedding_service,
+    source_events,
     source_service,
     youtube_service,
 )
@@ -21,24 +22,30 @@ logger = logging.getLogger(__name__)
 def _claim(source_id: uuid.UUID) -> str | None:
     """Move pending → processing. Return the video ID, or None if not available."""
     with SessionLocal() as db:
-        video_id = db.scalar(
+        row = db.execute(
             update(NotebookSource)
             .where(NotebookSource.id == source_id, NotebookSource.status == "pending")
             .values(status="processing", error_message=None)
-            .returning(NotebookSource.video_id)
-        )
+            .returning(NotebookSource.video_id, NotebookSource.notebook_id)
+        ).one_or_none()
         db.commit()
-        return video_id
+    if row is None:
+        return None
+    source_events.publish(row.notebook_id)
+    return row.video_id
 
 
 def _mark_failed(source_id: uuid.UUID, message: str) -> None:
     with SessionLocal() as db:
-        db.execute(
+        notebook_id = db.scalar(
             update(NotebookSource)
             .where(NotebookSource.id == source_id)
             .values(status="failed", error_message=message)
+            .returning(NotebookSource.notebook_id)
         )
         db.commit()
+    if notebook_id is not None:  # deleted source
+        source_events.publish(notebook_id)
 
 
 def _save_result(
@@ -69,7 +76,9 @@ def _save_result(
         source.status = "ready"
         source.is_selected = source_service.has_selection_room(db, source.notebook_id)
         source.error_message = None
+        notebook_id = source.notebook_id  # read before commit
         db.commit()
+    source_events.publish(notebook_id)
 
 
 def ingest_source(source_id: uuid.UUID, settings: Settings) -> None:

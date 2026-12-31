@@ -10,16 +10,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import requests
-from fastapi import HTTPException
-from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
-from youtube_transcript_api import (
-    IpBlocked,
-    TranscriptsDisabled,
-    VideoUnavailable,
-    YouTubeTranscriptApi,
-)
-
 from app.core.ai_models import (
     EMBEDDING_DIMENSIONS,
     MAX_HISTORY_MESSAGES,
@@ -41,6 +31,7 @@ from app.services import (
     ingestion_service,
     notebook_chat_service,
     retrieval_service,
+    source_events,
     youtube_service,
 )
 from app.services.chunking_service import chunk_transcript
@@ -53,6 +44,16 @@ from app.services.youtube_service import (
     fetch_title,
     fetch_transcript,
 )
+from fastapi import HTTPException
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
+from youtube_transcript_api import (
+    IpBlocked,
+    TranscriptsDisabled,
+    VideoUnavailable,
+    YouTubeTranscriptApi,
+)
+
 from tests.test_contexts import (
     ContextsTestCase,
     FakeContextSession,
@@ -126,7 +127,9 @@ class TestNotebookChatRequest(unittest.TestCase):
         at_limit = self._request(source_ids=ids(MAX_SOURCES_PER_QUESTION))
         self.assertEqual(len(at_limit.source_ids), MAX_SOURCES_PER_QUESTION)
         self._assert_rejected("source_ids", source_ids=[])
-        self._assert_rejected("source_ids", source_ids=ids(MAX_SOURCES_PER_QUESTION + 1))
+        self._assert_rejected(
+            "source_ids", source_ids=ids(MAX_SOURCES_PER_QUESTION + 1)
+        )
 
 
 class FakeNotebookSession(FakeContextSession):
@@ -134,6 +137,7 @@ class FakeNotebookSession(FakeContextSession):
         super().__init__()
         self.tables[Notebook] = []
         self.tables[NotebookSource] = []
+        self.close = MagicMock()
 
     def _apply_defaults(self, obj: object) -> None:
         super()._apply_defaults(obj)
@@ -150,7 +154,9 @@ class FakeNotebookSession(FakeContextSession):
                 isinstance(obj, NotebookSource)
                 and (obj.notebook_id, obj.video_id) in saved
             ):
-                raise IntegrityError("INSERT", {}, Exception("uq_source_notebook_video"))
+                raise IntegrityError(
+                    "INSERT", {}, Exception("uq_source_notebook_video")
+                )
         super().commit()
 
     def scalar(self, stmt) -> int:
@@ -235,9 +241,7 @@ class TestNotebookRoutes(NotebookRoutesTestCase):
                 with self.subTest(method=method, known=notebook_id == private.id):
                     response = self.client.request(method, url, json=body)
                     self.assertEqual(response.status_code, 404)
-                    self.assertEqual(
-                        response.json(), {"detail": "Notebook not found"}
-                    )
+                    self.assertEqual(response.json(), {"detail": "Notebook not found"})
         self.assertEqual([n.title for n in self.db.tables[Notebook]], ["Private"])
 
 
@@ -344,9 +348,12 @@ class TestFetchTranscript(unittest.TestCase):
                 self.assertIn(expected, caught.exception.message)
 
     def test_library_requests_have_a_timeout(self) -> None:
-        with patch.object(
-            requests.adapters.HTTPAdapter, "send", side_effect=requests.Timeout()
-        ) as send, self.assertRaises(YouTubeError):
+        with (
+            patch.object(
+                requests.adapters.HTTPAdapter, "send", side_effect=requests.Timeout()
+            ) as send,
+            self.assertRaises(YouTubeError),
+        ):
             fetch_transcript(VIDEO_ID, self.settings)
         self.assertEqual(
             send.call_args.kwargs["timeout"], youtube_service.REQUEST_TIMEOUT_SECONDS
@@ -424,9 +431,12 @@ class TestEmbeddingService(unittest.TestCase):
             time.sleep(0.05)
             return MagicMock()
 
-        with patch.object(
-            embedding_service, "TextEmbedding", side_effect=slow_load
-        ) as load, ThreadPoolExecutor(4) as pool:
+        with (
+            patch.object(
+                embedding_service, "TextEmbedding", side_effect=slow_load
+            ) as load,
+            ThreadPoolExecutor(4) as pool,
+        ):
             models = list(
                 pool.map(lambda _: embedding_service.get_embedding_model(), range(4))
             )
@@ -563,9 +573,7 @@ class TestSourceRoutes(NotebookRoutesTestCase):
             self._seed_source(self.notebook, video_id=f"video{i:06d}")
         self.assertEqual(self._add(f"youtu.be/{VIDEO_ID}").status_code, 202)
         self.assertEqual(self._add("youtu.be/aaaaaaaaaaa").status_code, 400)
-        self.assertEqual(
-            len(self.db.tables[NotebookSource]), MAX_SOURCES_PER_NOTEBOOK
-        )
+        self.assertEqual(len(self.db.tables[NotebookSource]), MAX_SOURCES_PER_NOTEBOOK)
 
     def test_list_shows_only_this_notebooks_sources(self) -> None:
         mine = self._seed_source(self.notebook)
@@ -693,6 +701,79 @@ class TestSourceRoutes(NotebookRoutesTestCase):
         self.assertEqual(self.db.tables[NotebookSource], [source])
 
 
+class TestSourceEvents(unittest.IsolatedAsyncioTestCase):
+    async def test_publish_from_a_thread_wakes_only_that_notebook(self) -> None:
+        mine, other = uuid.uuid4(), uuid.uuid4()
+        with (
+            source_events.subscribe(mine) as my_event,
+            source_events.subscribe(other) as other_event,
+        ):
+            await asyncio.to_thread(source_events.publish, mine)
+            await asyncio.wait_for(my_event.wait(), 1)
+            self.assertFalse(other_event.is_set())
+        self.assertEqual(source_events._subscribers, {})
+
+    async def test_a_change_during_a_send_is_kept(self) -> None:
+        notebook_id = uuid.uuid4()
+        stream = source_events.stream_changes(notebook_id)
+        await anext(stream)  # sent as soon as the browser connects
+        for _ in range(2):
+            source_events.publish(notebook_id)
+            await asyncio.wait_for(anext(stream), 1)
+        await stream.aclose()
+        self.assertEqual(source_events._subscribers, {})
+
+    async def test_the_stream_ends_at_the_time_limit(self) -> None:
+        with patch.object(source_events, "SOURCE_EVENTS_MAX_SECONDS", 0.01):
+            sent = [None async for _ in source_events.stream_changes(uuid.uuid4())]
+        self.assertEqual(len(sent), 1)
+
+
+class TestSourceEventsRoute(NotebookRoutesTestCase):
+    def _get(self, notebook: Notebook):
+        with patch.object(source_events, "SOURCE_EVENTS_MAX_SECONDS", 0.01):
+            return self.client.get(f"{self.URL}/{notebook.id}/sources/events")
+
+    def test_the_owner_gets_an_event_and_the_database_is_released(self) -> None:
+        response = self._get(self._seed(self.user_a, "Mine"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/event-stream", response.headers["content-type"])
+        self.assertEqual(response.text.count("event: sources_changed"), 1)
+        self.db.close.assert_called_once()
+
+    def test_other_users_and_guests_are_refused(self) -> None:
+        private = self._seed(self.user_b, "Private")
+        self.assertEqual(self._get(private).status_code, 404)
+        self.client.cookies.clear()
+        self.assertEqual(self._get(private).status_code, 401)
+
+
+class TestIngestionPublishes(unittest.TestCase):
+    def test_every_status_change_is_published_after_the_commit(self) -> None:
+        source_id, notebook_id = uuid.uuid4(), uuid.uuid4()
+        for name, args in (
+            ("_claim", ()),
+            ("_mark_failed", ("Error",)),
+            ("_save_result", ("Title", "en", [], [])),
+        ):
+            with (
+                self.subTest(step=name),
+                patch.object(ingestion_service, "SessionLocal") as session,
+                patch.object(ingestion_service.source_events, "publish") as publish,
+            ):
+                db = session.return_value.__enter__.return_value
+                db.execute.return_value.one_or_none.return_value.notebook_id = (
+                    notebook_id
+                )
+                db.scalar.return_value = notebook_id
+                db.get.return_value.notebook_id = notebook_id
+                if name == "_save_result":
+                    db.scalar.return_value = 0  # number of selected sources
+                publish.side_effect = lambda _: db.commit.assert_called_once()
+                getattr(ingestion_service, name)(source_id, *args)
+                publish.assert_called_once_with(notebook_id)
+
+
 class TestRetrieval(unittest.TestCase):
     """The vector search itself needs a real Postgres."""
 
@@ -786,8 +867,12 @@ class FakeStream:
 class TestNotebookAnswer(unittest.TestCase):
     def setUp(self) -> None:
         self.chunks = [
-            RetrievedChunk(uuid.uuid4(), VIDEO_ID, "Networks", "Neurons hold numbers.", 162.7),
-            RetrievedChunk(uuid.uuid4(), "IHZwWFHWa-w", "Descent", "Go downhill.", 3725.0),
+            RetrievedChunk(
+                uuid.uuid4(), VIDEO_ID, "Networks", "Neurons hold numbers.", 162.7
+            ),
+            RetrievedChunk(
+                uuid.uuid4(), "IHZwWFHWa-w", "Descent", "Go downhill.", 3725.0
+            ),
         ]
         self.question = NotebookChatMessage(role="user", content="What is a neuron?")
 

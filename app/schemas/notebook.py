@@ -8,6 +8,7 @@ from app.core.ai_models import MAX_SOURCES_PER_QUESTION, MAX_TEXT_PART_CHARS
 from app.schemas.chat import ReasoningConfig
 
 SourceStatus = Literal["pending", "processing", "ready", "failed"]
+SourceType = Literal["youtube", "pdf"]
 
 
 class NotebookCreate(BaseModel):
@@ -44,8 +45,11 @@ class SourceRead(BaseModel):
 
     id: uuid.UUID
     notebook_id: uuid.UUID
-    video_id: str
-    url: str
+    source_type: SourceType
+    video_id: str | None
+    url: str | None
+    file_size: int | None
+    page_count: int | None
     title: str
     language_code: str | None
     status: SourceStatus
@@ -53,6 +57,12 @@ class SourceRead(BaseModel):
     is_selected: bool
     created_at: datetime
     updated_at: datetime
+
+
+class SourceUrlRead(BaseModel):
+    url: str
+    title: str
+    page_count: int | None
 
 
 class NotebookChatMessage(BaseModel):

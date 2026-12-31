@@ -1,7 +1,15 @@
 import uuid
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, BackgroundTasks, Depends, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    UploadFile,
+    status,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
@@ -16,6 +24,7 @@ from app.schemas.notebook import (
     SourceCreate,
     SourceRead,
     SourceUpdate,
+    SourceUrlRead,
 )
 from app.services import (
     chat_service,
@@ -24,6 +33,7 @@ from app.services import (
     notebook_service,
     source_events,
     source_service,
+    storage_service,
 )
 
 router = APIRouter(prefix="/notebooks", tags=["notebooks"])
@@ -83,6 +93,26 @@ def create_source(
     return source
 
 
+@router.post(
+    "/{notebook_id}/sources/upload",
+    response_model=SourceRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def upload_source(
+    notebook_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: DbDep,
+    settings: SettingsDep,
+    current_user: CurrentUserDep,
+    file: UploadFile = File(...),
+) -> SourceRead:
+    source = source_service.create_file_source(
+        db, current_user, notebook_id, file, settings
+    )
+    background_tasks.add_task(ingestion_service.ingest_source, source.id, settings)
+    return source
+
+
 @router.get("/{notebook_id}/sources", response_model=list[SourceRead])
 def list_sources(
     notebook_id: uuid.UUID, db: DbDep, current_user: CurrentUserDep
@@ -120,6 +150,29 @@ def get_source(
     current_user: CurrentUserDep,
 ) -> SourceRead:
     return source_service.get_source(db, current_user, notebook_id, source_id)
+
+
+@router.get("/{notebook_id}/sources/{source_id}/url", response_model=SourceUrlRead)
+def get_source_url(
+    notebook_id: uuid.UUID,
+    source_id: uuid.UUID,
+    db: DbDep,
+    settings: SettingsDep,
+    current_user: CurrentUserDep,
+) -> SourceUrlRead:
+    source = source_service.get_source(db, current_user, notebook_id, source_id)
+    if not source.storage_key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No file is stored for this source",
+        )
+    return SourceUrlRead(
+        url=storage_service.create_presigned_get_url(
+            settings, source.storage_key, source.mime_type
+        ),
+        title=source.title,
+        page_count=source.page_count,
+    )
 
 
 @router.patch("/{notebook_id}/sources/{source_id}", response_model=SourceRead)
@@ -160,9 +213,10 @@ def delete_source(
     notebook_id: uuid.UUID,
     source_id: uuid.UUID,
     db: DbDep,
+    settings: SettingsDep,
     current_user: CurrentUserDep,
 ) -> None:
-    source_service.delete_source(db, current_user, notebook_id, source_id)
+    source_service.delete_source(db, current_user, notebook_id, source_id, settings)
 
 
 @router.post("/{notebook_id}/chat")

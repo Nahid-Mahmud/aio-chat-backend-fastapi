@@ -47,27 +47,29 @@ def get_client(settings: Settings):
     )
 
 
-def build_pdf_key(notebook_id: str, source_id: str) -> str:
-    return f"notebooks/{notebook_id}/{source_id}.pdf"
+def build_object_key(notebook_id: str, source_id: str, extension: str) -> str:
+    return f"notebooks/{notebook_id}/{source_id}.{extension}"
 
 
-def upload_pdf(settings: Settings, key: str, data: bytes) -> None:
+def upload_object(
+    settings: Settings, key: str, data: bytes, content_type: str
+) -> None:
     client = get_client(settings)
     client.put_object(
         Bucket=settings.r2_bucket_name,
         Key=key,
         Body=data,
-        ContentType="application/pdf",
+        ContentType=content_type,
     )
 
 
-def download_pdf(settings: Settings, key: str) -> bytes:
+def download_object(settings: Settings, key: str) -> bytes:
     client = get_client(settings)
     try:
         response = client.get_object(Bucket=settings.r2_bucket_name, Key=key)
         return response["Body"].read()
     except ClientError as exc:
-        raise StorageError("Could not read PDF from storage.") from exc
+        raise StorageError("Could not read file from storage.") from exc
 
 
 def delete_object(settings: Settings, key: str) -> None:
@@ -75,14 +77,15 @@ def delete_object(settings: Settings, key: str) -> None:
     client.delete_object(Bucket=settings.r2_bucket_name, Key=key)
 
 
-def create_presigned_get_url(settings: Settings, key: str) -> str:
+def create_presigned_get_url(
+    settings: Settings, key: str, content_type: str | None = None
+) -> str:
     client = get_client(settings)
+    params = {"Bucket": settings.r2_bucket_name, "Key": key}
+    if content_type:
+        params["ResponseContentType"] = content_type
     return client.generate_presigned_url(
         "get_object",
-        Params={
-            "Bucket": settings.r2_bucket_name,
-            "Key": key,
-            "ResponseContentType": "application/pdf",
-        },
+        Params=params,
         ExpiresIn=settings.r2_presigned_url_ttl_seconds,
     )

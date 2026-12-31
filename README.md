@@ -143,6 +143,7 @@ The API runs on `http://localhost:8000`. All paths except `/`, `/docs` and `/red
 | `GET`, `POST` | `/notebooks` | List or create notebooks |
 | `GET`, `PATCH`, `DELETE` | `/notebooks/{notebook_id}` | Read, rename or delete a notebook |
 | `GET`, `POST` | `/notebooks/{notebook_id}/sources` | List videos or add a YouTube link |
+| `GET` | `/notebooks/{notebook_id}/sources/events` | Stream source status change events (SSE) |
 | `GET`, `PATCH`, `DELETE` | `/notebooks/{notebook_id}/sources/{source_id}` | Check, select or remove a video |
 | `POST` | `/notebooks/{notebook_id}/sources/{source_id}/retry` | Retry a failed or stuck video |
 | `POST` | `/notebooks/{notebook_id}/chat` | Stream an answer from the selected videos |

@@ -272,7 +272,7 @@ Registered route groups ([`app/api/router.py`](../app/api/router.py)):
 - `GET /` — root welcome response
 - `GET /api/v1/health`, `GET /api/v1/health/db` — health checks
 - `/api/v1/auth/*` — `POST /register`, `POST /login`, `GET /me`, `POST /refresh`, `POST /logout`, `POST /logout-all`, `POST /google`
-- `/api/v1/notebooks/*`: notebook routes, `/{notebook_id}/sources` for YouTube videos, `POST /{notebook_id}/chat` for questions
+- `/api/v1/notebooks/*`: notebook routes, `/{notebook_id}/sources` for YouTube videos, `GET /{notebook_id}/sources/events` for live SSE updates, `POST /{notebook_id}/chat` for questions
 - `GET /docs`, `GET /redoc`, `GET /openapi.json` — enabled only when `ENVIRONMENT=development`
 
 ---

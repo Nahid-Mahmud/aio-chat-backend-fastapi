@@ -1568,7 +1568,9 @@ def list_sources(
 
 ## 8.6 Route 8: `GET /notebooks/{notebook_id}/sources/{source_id}`
 
-**Why it exists:** the browser polls this until the status is `ready` or `failed`.
+**Why it exists:** reads a single source's current status and metadata. For live updates while ingesting, the browser listens to `GET /notebooks/{notebook_id}/sources/events` (SSE) and refetches the list on each `sources_changed` event.
+
+> **One-process limit:** `source_events` keeps subscribers in memory, so live events do not cross multiple API workers. The 60-second stream limit lets the browser reconnect and sync; Postgres `LISTEN/NOTIFY` is the next step for multi-worker deployments.
 
 ```python
 def get_source(
@@ -2414,7 +2416,7 @@ export type NotebookStreamLine =
   | { type: "error"; error: string; status: number };
 ```
 
-1. **Add a source**, then poll the list every 2–3 seconds while any is `pending` or `processing`. RTK Query's `pollingInterval` does this. Stop when all are finished.
+1. **Add a source**, then open an `EventSource` to `GET /notebooks/{notebook_id}/sources/events` (`withCredentials: true`) while any source is `pending` or `processing`. On each `sources_changed` event, refetch the list; close the stream when none are active. Events are kept in memory for a single API process (use Postgres `LISTEN/NOTIFY` when scaling to multiple workers).
 2. **Checkboxes:** enable only `ready` sources. Show `error_message` and a Retry button for `failed`.
 3. **Ask:** send `model`, `source_ids` and `messages` to `/notebooks/{id}/chat`. Send text messages only, with roles `user` and `assistant`.
 4. **Stream:** `src/utils/callOpenRouter.ts` always posts to `/chat` and ignores unknown line types. It needs the endpoint as an option and a new branch for `type === "sources"`.

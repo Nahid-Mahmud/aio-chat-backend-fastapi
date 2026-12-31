@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     youtube_proxy_username: str = ""
     youtube_proxy_password: str = ""
 
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket_name: str = ""
+    r2_presigned_url_ttl_seconds: int = 900
+
     admin_email: str | None = None
     admin_password: str | None = None
     admin_full_name: str | None = None

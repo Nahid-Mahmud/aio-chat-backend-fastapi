@@ -79,3 +79,7 @@ plan
 # AI agent tooling
 .agents/
 .claude/
+
+
+docs
+loadtest
